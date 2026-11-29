@@ -152,6 +152,7 @@ process. It opens it as stereo float at the session rate, with 864 frames.
 | `REQUEST_POSE_SINK` / `POSE_SINK` (Binder `sink`) | Buds manager ↔ Bluetooth | caller UID on each transaction |
 | `SSC_QUALITY_SET` / `SSC_QUALITY_QUERY` (`mode`) | Settings → Bluetooth | sender package |
 | `SSC_QUALITY_STATE` (`mode`) | Bluetooth → Settings | sender package |
+| `SYSTEM_EFFECT` (`spatial`) | Bluetooth → system server | sender package |
 | `SELECT_CODEC --ei index <n>`, `SPATIAL_ON`, `SPATIAL_OFF` | adb → Bluetooth | `android.permission.DUMP` |
 
 All actions are prefixed `io.github.wxxsfxyzm.codecinjector.action.`. Identity comes from
@@ -230,3 +231,14 @@ sample into a head yaw and pitch and sends them to the Bluetooth process over a 
   every orientation of the last 6 s is within 10.5 degrees of the latest (full 3D); then the current
   heading becomes forward and the output glides there at up to 0.8 rad/s, advanced every 20 ms by
   `HeadTracker` between slow samples (the Buds report about once a second while still).
+
+## System Spatializer (`spatializer-zn`)
+
+The optional `spatializer-zn` KernelSU module (Zygisk Next, injected into the audio HAL) lets the
+system Spatializer render to software A2DP. It adds a spatializer mix port to the Bluetooth
+software module, gives each output its own started Bluetooth proxy, mixes the two outputs into the
+one Bluetooth stream, and forwards the head pose CodecInjector sends to its Dolby Spatializer
+instance to the system Spatializer. In the Bluetooth process, `NativeBridge` bypasses the Dolby
+stage while `Spatializer.isEnabled() && isAvailable()`. `SystemEffectLink` (system server) maps
+the earbuds' spatial audio switch to HyperOS' `AudioEffectCenter` on the Bluetooth route. See
+[spatializer.md](spatializer.md).

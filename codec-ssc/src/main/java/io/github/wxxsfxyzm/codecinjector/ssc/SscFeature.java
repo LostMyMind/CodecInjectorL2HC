@@ -19,6 +19,7 @@ import io.github.wxxsfxyzm.codecinjector.core.BluetoothHost;
 import io.github.wxxsfxyzm.codecinjector.core.CodecFeature;
 import io.github.wxxsfxyzm.codecinjector.core.CodecInfo;
 import io.github.wxxsfxyzm.codecinjector.core.NativeBridge;
+import io.github.wxxsfxyzm.codecinjector.core.SystemEffectLink;
 import io.github.wxxsfxyzm.codecinjector.core.PortRuntime;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -102,6 +103,7 @@ public final class SscFeature implements CodecFeature {
                 }
                 budsSpatial = intent.getBooleanExtra(BudsSettingsBridge.EXTRA_ENABLED, true);
                 NativeBridge.setSpatial(budsSpatial);
+                SystemEffectLink.send(ctx, budsSpatial);
             }
         }, new IntentFilter(BudsSettingsBridge.ACTION_SPATIAL), null, host.handler,
                 Context.RECEIVER_EXPORTED);

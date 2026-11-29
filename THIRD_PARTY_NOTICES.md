@@ -38,6 +38,12 @@ the parameters of `frameworks/av/services/audiopolicy/service/SpatializerPoseCon
 for the head yaw and pitch. Android Open Source Project, Apache License 2.0
 (<https://www.apache.org/licenses/LICENSE-2.0>).
 
+### Zygisk Next module API header
+
+`spatializer-zn/zygisk_next_api.h`: the module API declarations of Zygisk Next
+(<https://github.com/Dr-TSNG/ZygiskNext>), interface definitions only, used to build the optional
+`spatializer-zn` module that Zygisk Next loads into the audio HAL.
+
 ## Protocol research (no code included)
 
 The AirPods AACP and motion protocol facts (packet framing, the sensor setup, service discovery and

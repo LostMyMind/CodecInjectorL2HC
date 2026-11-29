@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased
+
+- **System Spatializer on software Bluetooth** (optional KernelSU module `spatializer-zn/`,
+  Zygisk Next, audio HAL only). HyperOS' Spatializer normally reaches only offloaded Bluetooth;
+  the module lets it render to CodecInjector's software codecs:
+  - **Rendering:** multichannel content such as Apple Music's Dolby Atmos (7.1.4) is rendered
+    before any downmix (`isSpatialized=true`), and HyperOS' Dolby and MiSound effects apply.
+  - **Head tracking:** the earbuds' head pose drives the system Spatializer.
+  - **Two outputs on one stream:** the module gives each output its own Bluetooth proxy. It mixes
+    the two outputs into the one stream, so notifications play over music and switching sound
+    effects does not interrupt the stream.
+  - Verified with Galaxy Buds4 Pro over SSC.
+- **No double rendering.** While the system Spatializer is active, the module's own Dolby stage
+  passes audio through and only supplies the head pose. When the Spatializer goes off, it takes
+  over again.
+- **The earbuds' spatial audio switch drives HyperOS' sound effect** (new `System Framework`
+  scope): on selects Dolby, off falls back as when Dolby is switched off by hand. It acts only
+  while Bluetooth is the media route, and errors in system server are caught and only logged.
+
 ## 1.0.5 (2026-11-26)
 
 **SSC no longer needs Samsung's encoder.** The module now carries its own open SSC encoder and

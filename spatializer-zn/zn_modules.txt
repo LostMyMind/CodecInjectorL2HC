@@ -1,0 +1,1 @@
+path=/vendor/bin/hw/audiohalservice.qti lib/libcodecinjector_spatializer.so

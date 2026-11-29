@@ -4,6 +4,7 @@ import io.github.libxposed.api.XposedModule;
 import io.github.libxposed.api.XposedModuleInterface;
 import io.github.wxxsfxyzm.codecinjector.aeld.AeldFeature;
 import io.github.wxxsfxyzm.codecinjector.core.PortRuntime;
+import io.github.wxxsfxyzm.codecinjector.core.SystemEffectLink;
 import io.github.wxxsfxyzm.codecinjector.ssc.SscFeature;
 import java.util.List;
 
@@ -18,5 +19,13 @@ public final class CodecInjectorModule extends XposedModule {
 
     @Override public void onPackageReady(XposedModuleInterface.PackageReadyParam param) {
         runtime.onPackageReady(param);
+    }
+
+    @Override public void onSystemServerStarting(XposedModuleInterface.SystemServerStartingParam param) {
+        try {
+            SystemEffectLink.startInSystemServer();
+        } catch (Throwable error) {  // never take system server down
+            android.util.Log.e("CodecInjector", "stage=effect_link start_failed " + error);
+        }
     }
 }

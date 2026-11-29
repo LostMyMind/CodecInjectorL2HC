@@ -48,6 +48,13 @@ Tested with Galaxy Buds4 Pro and AirPods Pro 3.
   (within 10.5 degrees), that direction becomes forward and the stage glides there at up to
   0.8 rad/s. Pitch is measured against gravity where the earbud's frame allows it, so the stage stays
   level in the room.
+- **System Spatializer (optional `spatializer-zn` module).** With the KernelSU module in
+  `spatializer-zn/` (Zygisk Next, audio HAL only), HyperOS' own Spatializer also renders to these
+  software codecs. Multichannel content such as Dolby Atmos 7.1.4 from Apple Music is then rendered
+  before any downmix, the earbuds' head pose drives it, and HyperOS' Dolby and MiSound effects
+  apply. The module's own Dolby stage steps aside while the system Spatializer is active, and the
+  earbuds' spatial audio switch selects the matching HyperOS sound effect. See
+  [docs/spatializer.md](docs/spatializer.md).
 
 ### Android Settings
 
@@ -89,6 +96,7 @@ Enable the module in LSPosed with the scope:
 | `com.samsung.accessory.budsunitemgr` | Galaxy Buds4 / Buds4 Pro manager: head tracking and switches |
 | `com.samsung.accessory.paranmgr` | Galaxy Buds3 Pro manager: head tracking and switches (not yet verified with the earbuds) |
 | `com.xiaomi.bluetooth` | AirPods head tracking |
+| `system` (System Framework) | the earbuds' spatial audio switch drives HyperOS' sound effect |
 
 Then restart Bluetooth, the Galaxy Buds manager and `com.xiaomi.bluetooth` (or reboot).
 
@@ -126,6 +134,8 @@ codec-ssc/                SSC with Galaxy Buds: codec plugin, encoder pipeline, 
 codec-aeld/               AAC-ELD for AirPods: codec plugin, FDK encoder, AU/RTP packetizer, AACP
                           motion session, AirPods settings page
 app/                      LSPosed entry and the native library linking the core and the codecs
+spatializer-zn/           optional KernelSU module (Zygisk Next, audio HAL): system Spatializer on
+                          software A2DP; see docs/spatializer.md
 scripts/host-tests.sh     native host tests of all modules (src/test/cpp)
 hidden-api/               compile-only stubs of hidden framework APIs (not packaged)
 tools/                    probes (Dolby HAL client, FDK AAC-ELD encoder, SSC reference/trace,
@@ -134,7 +144,8 @@ third_party/              xz-embedded, AOSP audio effect AIDL NDK code (see thir
 docs/                     architecture and verification
 ```
 
-See [docs/architecture.md](docs/architecture.md), [docs/verification.md](docs/verification.md) and
+See [docs/architecture.md](docs/architecture.md), [docs/verification.md](docs/verification.md),
+[docs/spatializer.md](docs/spatializer.md) (system Spatializer on software A2DP) and
 [docs/ssc-benchmark.md](docs/ssc-benchmark.md) (coding loss of the open SSC encoder).
 
 ## Acknowledgements
