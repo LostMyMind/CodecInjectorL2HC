@@ -1,4 +1,4 @@
-# System Spatializer on software A2DP (`spatializer-zn`)
+# System Spatializer on software A2DP (`spatializer-zn`) and the sound effect
 
 HyperOS' system Spatializer (Dolby, with multichannel rendering such as Dolby Atmos 7.1.4 from
 Apple Music) normally works on Bluetooth only for offloaded codecs, which the Bluetooth chip
@@ -77,11 +77,40 @@ address (`__loader_dlopen`), so the vendor libraries load in their own linker na
   the module forwards. When the Spatializer goes off, the stage takes over again.
 - **Sound effect follows the earbuds' switch.** With the `System Framework` scope (`system` in
   `scope.list`), the earbuds' spatial audio switch (360 audio) drives HyperOS' sound effect for
-  the Bluetooth route.
+  the Bluetooth route (`SystemEffectLink`, through `AudioEffectCenter`):
   - On selects Dolby, which enables the system Spatializer.
-  - Off switches Dolby off, and HyperOS falls back as when Dolby is switched off by hand.
+  - Off selects `none`, HyperOS' original sound, which disables it. Switching Dolby off would not
+    do: HyperOS then falls back to MiSound (which keeps the Spatializer on), and
+    `setEffectActive("misound", false)` means Dolby, the two being each other's opposite.
   - It acts only while Bluetooth A2DP is the media route.
   - Every entry point in system server catches all errors, so a failure there only logs.
+
+## Galaxy Buds own the sound effect (as on One UI)
+
+On One UI, Settings' sound quality entry says the Galaxy Buds' sound effects are in use while they
+are connected, and opens the Galaxy Buds app. While SSC is the active A2DP codec, the module does
+the same on HyperOS, so the 360 audio switch is the one control:
+
+- **Settings** (`SoundEffectEntry`). The Sound page's entries that open MiSound
+  (`headset_settings`, and `headset_settings_sound` where the layout shows it) get the summary
+  "正在使用 Galaxy Buds 音效". A tap opens the Buds manager's Sound quality and effects page
+  (`SoundEffectActivity`, with the 360 audio switch):
+  1. That page needs a `signature|privileged` permission HyperOS Settings does not hold. So
+     Settings asks the managers by ordered broadcast (`BUDS_EFFECT_PAGE`), and the one holding the
+     earbuds' session answers with a PendingIntent for its own page.
+  2. Settings sends it from the foreground. HyperOS (`ActivityStarterImpl.isAllowedStartActivity`)
+     still blocks a start by a background app's PendingIntent unless that app holds the "display
+     pop-up windows while running in the background" permission. In system server, after that
+     check denies, exactly this start is allowed: a Buds manager's `SoundEffectActivity` with a
+     system-uid real caller.
+  3. With no answer (no manager running) the entry opens MiSound as before.
+- **Security app** (`SecurityEffectGuard`, scope `com.miui.securitycenter`). The video toolbox
+  floating window enables its Dolby, surround and immersive sound buttons from
+  `AudioEffectCenter.isEffectAvailable`. In that app's processes it reports every effect
+  unavailable while SSC is active, which greys the buttons out, and `setEffectActive` calls are
+  ignored. Both are HyperOS framework methods, not the app's obfuscated code.
+- The SSC state (`SscActive`: the active A2DP device's codec) is cached and refreshed on Bluetooth
+  device, codec and connection changes.
 
 ## Logs
 
@@ -97,7 +126,9 @@ adb logcat -s CodecInjectorZn CodecInjector
 | `event=mixing`, `port_joined`, `port_suspend_kept_stream`, `handover_flush` | two outputs shared the stream |
 | `event=head_tracking_forwarded tag=5/6/7 targets=N` | head tracking reached N system Spatializer instances |
 | `CodecInjector stage=spatial event=system_spatializer active=…` | CodecInjector handed rendering to (or took it back from) the system Spatializer |
-| `CodecInjector stage=effect_link event=applied/unchanged/skipped` | the earbuds' switch changed the sound effect (or did not need to) |
+| `CodecInjector stage=effect_link event=applied/unchanged/skipped` | the earbuds' switch changed the sound effect (`before=… after=…`), or did not need to |
+| `CodecInjectorSettings stage=effect_entry event=bound/state/opened`, `start_allowed` | the Settings entry was taken over, followed SSC, and opened the Buds page |
+| `CodecInjectorSecurity stage=effect_guard event=state/blocked` | the Security app's sound effect buttons follow SSC; a switch was ignored |
 
 ## Verified
 

@@ -55,6 +55,12 @@ Tested with Galaxy Buds4 Pro and AirPods Pro 3.
   apply. The module's own Dolby stage steps aside while the system Spatializer is active, and the
   earbuds' spatial audio switch selects the matching HyperOS sound effect. See
   [docs/spatializer.md](docs/spatializer.md).
+- **The Galaxy Buds manager owns the sound effect, as on One UI.** While SSC is in use, the 360
+  audio switch selects HyperOS' sound effect (on: Dolby, off: original sound), and:
+  - **Settings:** Sound → Sound quality and effects says "正在使用 Galaxy Buds 音效" and opens the
+    Buds manager's Sound quality and effects page instead of MiSound.
+  - **Security app:** the video toolbox floating window greys out its Dolby, surround and
+    immersive sound buttons.
 
 ### Android Settings
 
@@ -96,9 +102,12 @@ Enable the module in LSPosed with the scope:
 | `com.samsung.accessory.budsunitemgr` | Galaxy Buds4 / Buds4 Pro manager: head tracking and switches |
 | `com.samsung.accessory.paranmgr` | Galaxy Buds3 Pro manager: head tracking and switches (not yet verified with the earbuds) |
 | `com.xiaomi.bluetooth` | AirPods head tracking |
-| `system` (System Framework) | the earbuds' spatial audio switch drives HyperOS' sound effect |
+| `system` (System Framework) | the earbuds' spatial audio switch drives HyperOS' sound effect; the Settings sound effects entry may open the Buds manager's page |
+| `com.miui.securitycenter` | the video toolbox's sound effect buttons are greyed out while SSC is in use |
 
-Then restart Bluetooth, the Galaxy Buds manager and `com.xiaomi.bluetooth` (or reboot).
+Then restart Bluetooth, the Galaxy Buds manager and `com.xiaomi.bluetooth` (or reboot). LSPosed
+does not add new scope entries to a module that is already enabled: after an update that adds one,
+tick it by hand.
 
 ## Keep Galaxy Wearable and the Galaxy Buds manager running
 

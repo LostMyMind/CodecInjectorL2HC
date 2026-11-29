@@ -153,6 +153,7 @@ process. It opens it as stereo float at the session rate, with 864 frames.
 | `SSC_QUALITY_SET` / `SSC_QUALITY_QUERY` (`mode`) | Settings → Bluetooth | sender package |
 | `SSC_QUALITY_STATE` (`mode`) | Bluetooth → Settings | sender package |
 | `SYSTEM_EFFECT` (`spatial`) | Bluetooth → system server | sender package |
+| `BUDS_EFFECT_PAGE` (ordered; result: PendingIntent `page`) | Settings → Buds manager | sender package; the answer's creator package |
 | `SELECT_CODEC --ei index <n>`, `SPATIAL_ON`, `SPATIAL_OFF` | adb → Bluetooth | `android.permission.DUMP` |
 
 All actions are prefixed `io.github.wxxsfxyzm.codecinjector.action.`. Identity comes from
@@ -239,6 +240,8 @@ system Spatializer render to software A2DP. It adds a spatializer mix port to th
 software module, gives each output its own started Bluetooth proxy, mixes the two outputs into the
 one Bluetooth stream, and forwards the head pose CodecInjector sends to its Dolby Spatializer
 instance to the system Spatializer. In the Bluetooth process, `NativeBridge` bypasses the Dolby
-stage while `Spatializer.isEnabled() && isAvailable()`. `SystemEffectLink` (system server) maps
+stage while `Spatializer.isEnabled() && isAvailable()`. `SoundEffectEntry` (Settings, Buds
+managers, system server) and `SecurityEffectGuard` (Security app) hand the sound effect controls to
+the Buds manager while SSC is active. `SystemEffectLink` (system server) maps
 the earbuds' spatial audio switch to HyperOS' `AudioEffectCenter` on the Bluetooth route. See
 [spatializer.md](spatializer.md).

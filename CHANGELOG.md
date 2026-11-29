@@ -16,8 +16,16 @@
   passes audio through and only supplies the head pose. When the Spatializer goes off, it takes
   over again.
 - **The earbuds' spatial audio switch drives HyperOS' sound effect** (new `System Framework`
-  scope): on selects Dolby, off falls back as when Dolby is switched off by hand. It acts only
-  while Bluetooth is the media route, and errors in system server are caught and only logged.
+  scope): on selects Dolby, off selects original sound. It acts only while Bluetooth is the media
+  route, and errors in system server are caught and only logged.
+- **Galaxy Buds own the sound effect while SSC is in use, as on One UI:**
+  - **Settings:** the Sound page's "音质音效" entry says "正在使用 Galaxy Buds 音效" and opens the
+    Buds manager's Sound quality and effects page (360 audio) instead of MiSound. With no Buds
+    manager running it opens MiSound as before.
+  - **Security app** (new scope `com.miui.securitycenter`): the video toolbox floating window's
+    Dolby, surround and immersive sound buttons are greyed out.
+  - LSPosed does not add new scope entries to an enabled module: tick `System Framework` and the
+    Security app by hand.
 
 ## 1.0.5 (2026-11-26)
 

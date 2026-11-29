@@ -66,12 +66,33 @@ public final class SscFeature implements CodecFeature {
     }
 
     @Override public void onPackage(XposedInterface xposed, XposedModuleInterface.PackageReadyParam param) {
+        if (SecurityEffectGuard.PACKAGE.equals(param.getPackageName())) {
+            try {
+                SecurityEffectGuard.install(xposed, param.getClassLoader());
+            } catch (Throwable error) {
+                Log.e("CodecInjectorSecurity", "stage=effect_guard error=" + error);
+            }
+            return;
+        }
         if (!isBudsManager(param.getPackageName())) return;
         try {
             BudsSettingsBridge.install(xposed, param.getApplicationInfo().sourceDir,
                     param.getClassLoader());
         } catch (Throwable error) {
             BudsLog.e("stage=buds_settings error=" + error);
+        }
+        try {
+            SoundEffectEntry.installManager();
+        } catch (Throwable error) {
+            BudsLog.e("stage=effect_entry error=" + error);
+        }
+    }
+
+    @Override public void onSystemServer(XposedInterface xposed, ClassLoader loader) {
+        try {
+            SoundEffectEntry.installSystemServer(xposed, loader);
+        } catch (Throwable error) {
+            Log.e(TAG, "stage=effect_entry system_server_error=" + error);
         }
     }
 
@@ -80,6 +101,11 @@ public final class SscFeature implements CodecFeature {
             SettingsQualityBridge.install(xposed, loader);
         } catch (Throwable error) {
             Log.e("CodecInjectorSettings", "stage=settings_quality error=" + error);
+        }
+        try {
+            SoundEffectEntry.installSettings(xposed, loader);
+        } catch (Throwable error) {
+            Log.e("CodecInjectorSettings", "stage=effect_entry error=" + error);
         }
     }
 

@@ -86,6 +86,9 @@ public final class SystemEffectLink {
         Log.w(TAG, "stage=effect_link event=registered");
     }
 
+    /** AudioEffectCenter.getActiveEffect() with no effect (original sound). */
+    private static final String NONE = "none";
+
     private static void apply(Context context, boolean spatial) {
         AudioManager audio = context.getSystemService(AudioManager.class);
         // AudioEffectCenter saves the effect for the current route: only act on Bluetooth.
@@ -97,13 +100,17 @@ public final class SystemEffectLink {
             Class<?> center = Class.forName("android.media.audiofx.AudioEffectCenter");
             Object instance = center.getMethod("getInstance", Context.class).invoke(null, context);
             Method active = center.getMethod("getActiveEffect");
+            Method set = center.getMethod("setEffectActive", String.class, boolean.class);
             String before = String.valueOf(active.invoke(instance));
-            if (spatial == "dolby".equals(before)) {
+            String target = spatial ? "dolby" : NONE;
+            if (target.equals(before)) {
                 Log.w(TAG, "stage=effect_link event=unchanged effect=" + before);
                 return;
             }
-            center.getMethod("setEffectActive", String.class, boolean.class)
-                    .invoke(instance, "dolby", spatial);
+            // On selects Dolby. Off selects "none" (original sound): AudioEffectCenter maps
+            // ("none", any) to setEffectDeactivate(). Switching Dolby off instead would fall back
+            // to MiSound, and ("misound", false) means Dolby: the two are each other's opposite.
+            set.invoke(instance, target, true);
             Log.w(TAG, "stage=effect_link event=applied spatial=" + spatial + " before=" + before
                     + " after=" + active.invoke(instance));
         } catch (Throwable error) {
