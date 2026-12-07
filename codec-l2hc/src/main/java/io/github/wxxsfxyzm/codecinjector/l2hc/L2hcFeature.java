@@ -29,7 +29,6 @@ public final class L2hcFeature implements CodecFeature {
     static final CodecInfo CODEC = new CodecInfo(16, 0x0000004c37027dffL, "L2HC");
     private static final String TAG = "CodecInjector";
     private static volatile int qualityMode;
-    private static volatile int dbgLogs;
 
     @Override public CodecInfo codec() {
         return CODEC;
@@ -59,40 +58,71 @@ public final class L2hcFeature implements CodecFeature {
     }
 
     /**
-     * Deterministically select L2HC on each fresh connection as a backstop for Echo1 timing jitter.
-     * Uses the standard setCodecConfigPreference API and only acts when L2HC is already selectable,
-     * so it is a no-op when the peer did not offer L2HC. Once per connection only -- later changes
-     * stay with the user. Does NOT reconnect: reconnect was proven to break the AVDTP link.
+     * Deterministically select L2HC after each connection as a backstop for Echo1 timing jitter.
+     * Uses the standard setCodecConfigPreference API and only acts when L2HC is ALREADY selectable,
+     * so it is a no-op when the peer never offers L2HC. Does NOT reconnect: reconnect was proven
+     * to break the AVDTP link.
+     *
+     * Two triggers, because a cold start is a race: the ROM picks AAC in the Connecting instant
+     * when selectable contains only AAC, and L2HC appears in selectable only after the Echo1
+     * exchange finishes a few hundred ms later. (1) The codec-status callback reacts immediately
+     * to each negotiation update. (2) A connection-time backstop actively re-queries codecStatus a
+     * few times after CONNECTED, so a late-arriving L2HC capability is never missed even if no
+     * further callback fires. Every check re-reads the LIVE status instead of trusting a possibly
+     * stale callback snapshot. A short per-device cooldown stops callback storms from looping.
      */
     private static void registerAutoSelect(BluetoothHost host) {
-        // A2DP SUSPEND/RESUME (the earbud sends AVRCP PAUSE ~230 ms after every
-        // L2HC START here) re-negotiates codecs WITHOUT a full DISCONNECT, so a
-        // once-per-connection "pending" guard never re-selects L2HC and the ROM
-        // falls back to AAC. Re-check on every codec-status callback: if L2HC is
-        // selectable but not the current codec, select it again. A short
-        // per-device cooldown prevents a callback storm from looping.
         Map<String, Long> lastSelect = new ConcurrentHashMap<>();
+        int[] checks = {0};
+
+        // trySelect re-reads the live status so it can be called from both triggers safely.
+        class Selector {
+            void trySelect(BluetoothDevice device, String reason) {
+                if (device == null) return;
+                try {
+                    BluetoothCodecStatus status = host.codecStatus(device);
+                    if (status == null) return;
+                    final boolean sel = isSelectable(status, CODEC);
+                    final boolean cur = isCurrentCodec(status, CODEC);
+                    if (checks[0]++ < 80)
+                        log("stage=l2hc_autosel_check reason=" + reason + " sel=" + sel
+                                + " cur=" + cur + " addr=" + device.getAddress());
+                    if (!sel || !hasMandatory(status) || cur) return;
+                    final String addr = device.getAddress();
+                    final long now = System.currentTimeMillis();
+                    final Long prev = lastSelect.get(addr);
+                    if (prev != null && now - prev < 1500L) return;
+                    lastSelect.put(addr, now);
+                    host.handler.post(() -> {
+                        try {
+                            host.selectCodec(device, CODEC.index);
+                            log("stage=l2hc_auto_select addr=" + addr
+                                    + " index=" + CODEC.index + " reason=" + reason);
+                        } catch (Throwable error) {
+                            log("stage=l2hc_auto_select error=" + error);
+                        }
+                    });
+                } catch (Throwable error) {
+                    log("stage=l2hc_autosel_error reason=" + reason + " error=" + error);
+                }
+            }
+        }
+        final Selector selector = new Selector();
+
+        // (1) Immediate reaction to any codec-configuration change.
         host.addCodecListener((device, status) -> {
             if (status == null) return;
-            final boolean sel = isSelectable(status, CODEC);
-            final boolean cur = isCurrentCodec(status, CODEC);
-            if (dbgLogs++ < 12) log("stage=l2hc_codec_cb sel=" + sel + " cur=" + cur);
-            if (!sel || !hasMandatory(status)) return;
-            if (cur) return;
-            final String addr = device.getAddress();
-            final long now = System.currentTimeMillis();
-            final Long prev = lastSelect.get(addr);
-            if (prev != null && now - prev < 1500L) return;
-            lastSelect.put(addr, now);
-            host.handler.post(() -> {
-                try {
-                    host.selectCodec(device, CODEC.index);
-                    log("stage=l2hc_auto_select device=" + addr
-                            + " index=" + CODEC.index + " reason=reselect");
-                } catch (Throwable error) {
-                    log("stage=l2hc_auto_select error=" + error.getClass().getSimpleName());
-                }
-            });
+            selector.trySelect(device, "codec_cb");
+        });
+
+        // (2) Cold-start backstop: after CONNECTED, Echo1 needs a few hundred ms to make the
+        // earbud report L2HC. Poll a few times so the late capability is always acted upon.
+        host.addConnectionListener((device, state) -> {
+            if (device == null || state != BluetoothProfile.STATE_CONNECTED) return;
+            for (final int delay : new int[]{500, 1500, 3500}) {
+                host.handler.postDelayed(
+                        () -> selector.trySelect(device, "conn+" + delay), delay);
+            }
         });
         log("stage=l2hc_auto_select installed=1");
     }
