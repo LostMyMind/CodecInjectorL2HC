@@ -82,7 +82,9 @@ uint32_t codec_rate(void* codec) {
     // rate so the encoder and the PCM session agree.
     if (!codec) return 48000;
     const uint8_t mask = port::codec_object::field(codec, port::codec_object::kOta)[8];
-    return (mask & (kRate48kMask | kRate96kMask)) ? 96000 : 48000;
+    // Only a 96k bit selects the 96k encoder. 48k is the default when the peer
+    // negotiates 48k only; treating any usable bit as 96k underflows the PCM read.
+    return (mask & (kRate96kMask | kRate96kLegacyMask)) ? 96000 : 48000;
 }
 
 void init(const port::PeerParams* peer, void* codec, Read read, Enqueue write) {
