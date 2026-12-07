@@ -19,6 +19,15 @@ DolbyHalStage& spatial();
 // setup_codec), so the audio HAL session is restarted when the rate changes.
 void note_encoder_rate(uint32_t rate);
 
+// Inline-hook helpers, thin wrappers over the hook functions LSPosed supplies
+// at native_init. Exposed so a codec's optional sub-feature (e.g. the Huawei
+// Hiecho handshake) can install its own hooks with the same mechanism the core
+// uses. target -> replacement, with the trampoline returned in *backup.
+using HookFn = int (*)(void*, void*, void**);
+using UnhookFn = int (*)(void*);
+int add_hook(void* target, void* replacement, void** backup);
+int remove_hook(void* target);
+
 }  // namespace port
 
 // Defined by the app: the codecs the module adds, in order.

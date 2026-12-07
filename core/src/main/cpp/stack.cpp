@@ -343,6 +343,14 @@ void info(const char* event, int a, int b) {
                         event, getpid(), a, b);
 }
 
+int add_hook(void* target, void* replacement, void** backup) {
+    return hook ? hook(target, replacement, backup) : -1;
+}
+
+int remove_hook(void* target) {
+    return unhook ? unhook(target) : -1;
+}
+
 DolbyHalStage& spatial() { return stage; }
 
 void note_encoder_rate(uint32_t rate) {
