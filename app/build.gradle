@@ -84,6 +84,7 @@ dependencies {
     implementation project(":core")
     implementation project(":codec-ssc")
     implementation project(":codec-aeld")
+    implementation project(":codec-l2hc")
     compileOnly "io.github.libxposed:api:102.0.0"
     // Hidden framework API stubs, so that R8 knows them as library classes (not packaged).
     compileOnly project(":hidden-api")

@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "CodecInjector"
-include ":app", ":core", ":codec-ssc", ":codec-aeld", ":hidden-api"
+include ":app", ":core", ":codec-ssc", ":codec-aeld", ":codec-l2hc", ":hidden-api"

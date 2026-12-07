@@ -6,6 +6,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 core="$root/core/src/main/cpp"
 ssc="$root/codec-ssc/src/main/cpp"
 aeld="$root/codec-aeld/src/main/cpp"
+l2hc="$root/codec-l2hc/src/main/cpp"
 out="${TMPDIR:-/tmp}/codecinjector-host-tests"
 mkdir -p "$out"
 flags=(-std=c++20 -g -Wall -Wextra -Werror -fno-exceptions -fno-rtti -fsanitize=address,undefined)
@@ -42,5 +43,10 @@ clang -std=c11 -g -O1 -w -fsanitize=address,undefined -fno-sanitize=shift \
 if "$out/ssc_open_test" >/dev/null; then echo "PASS ssc_open_test"; else echo "FAIL ssc_open_test"; failed=1; fi
 for test in "$root"/codec-aeld/src/test/cpp/*_test.cpp; do
     run "$test" -I"$core" -I"$aeld" "${core_sources[@]}" "${aeld_sources[@]}"
+done
+# L2HC wire data: codec information and the Hiecho/Echo1 frames are pure,
+# Android-free modules, so they compile and run on the host with no stack sources.
+for test in "$root"/codec-l2hc/src/test/cpp/*_test.cpp; do
+    run "$test" -I"$l2hc" "$l2hc/l2hc_codec_info.cpp" "$l2hc/l2c_echo_protocol.cpp"
 done
 exit "$failed"

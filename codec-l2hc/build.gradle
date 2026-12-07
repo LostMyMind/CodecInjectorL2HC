@@ -1,0 +1,16 @@
+// Huawei L2HC as a core codec plugin (src/main/cpp, built into the app's native
+// library by app/src/main/cpp/CMakeLists.txt), plus the Java feature.
+plugins { id "com.android.library" }
+
+android {
+    namespace "io.github.wxxsfxyzm.codecinjector.l2hc"
+    compileSdk 37
+    defaultConfig { minSdk 37 }
+}
+
+dependencies {
+    api project(":core")
+    compileOnly "io.github.libxposed:api:102.0.0"
+    compileOnly project(":hidden-api")
+    testImplementation "junit:junit:4.13.2"
+}
