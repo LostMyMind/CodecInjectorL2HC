@@ -38,6 +38,8 @@ void* vendor_valid_backup;
 void* vendor_init_backup;
 void* vendor_encoder_backup;
 void* generic_encoder_backup;
+void* start_req_backup;
+void* scb_by_hdl_backup;
 void* header_backup;
 void* timestamp_backup;
 BaseConstruct base_construct;
@@ -47,6 +49,8 @@ IsSupported is_supported;
 unsigned int supports_logs;
 unsigned int factory_answer_logs;
 unsigned int vendor_logs;
+unsigned int start_fix_logs;
+bool l2hc_encoder_active;
 DolbyHalStage stage;
 
 bool logs_left(unsigned int* counter) {
@@ -160,6 +164,7 @@ const EncoderInterface* route_encoder(const uint8_t* codec) {
 // the A2DP output device. For every other codec we call the original dispatcher.
 const EncoderInterface* route_generic_encoder(const uint8_t* codec) {
     const CodecPlugin* plugin = codec_for_info(codec);
+    __atomic_store_n(&l2hc_encoder_active, plugin != nullptr, __ATOMIC_RELAXED);
     if (plugin) {
         const EncoderInterface* result = plugin->encoder();
         if (logs_left(&vendor_logs)) info("generic_encoder", result != nullptr, plugin->index);
@@ -167,6 +172,37 @@ const EncoderInterface* route_generic_encoder(const uint8_t* codec) {
     }
     using GenericEncoder = const EncoderInterface* (*)(const uint8_t*);
     return reinterpret_cast<GenericEncoder>(generic_encoder_backup)(codec);
+}
+// A freshly registered codec has no SCB handle cached in bta_av's control block,
+// so bta_av_do_start() calls AVDT_StartReq(handle=0) and gets ERR_BAD_STATE (3).
+// Retry with a live streaming SCB, but only while an L2HC software session is
+// active: AAC/LDAC and the other codecs keep their original start behaviour.
+using StartReq = unsigned int (*)(uint8_t*, uint8_t);
+using ScbByHdl = void* (*)(uint16_t);
+unsigned int route_start_req(uint8_t* handles, uint8_t count) {
+    auto original = reinterpret_cast<StartReq>(start_req_backup);
+    unsigned int result = original(handles, count);
+    if (result == 0 || !scb_by_hdl_backup ||
+        !__atomic_load_n(&l2hc_encoder_active, __ATOMIC_RELAXED)) {
+        return result;
+    }
+    if (logs_left(&start_fix_logs)) {
+        info("start_req_fail", static_cast<int>(result),
+             handles && count ? static_cast<int>(handles[0]) : -1);
+    }
+    auto scb = reinterpret_cast<ScbByHdl>(scb_by_hdl_backup);
+    for (unsigned int h = 1; h <= 96; ++h) {
+        void* p = scb(static_cast<uint16_t>(h));
+        if (!p) continue;
+        uint8_t state = *reinterpret_cast<const uint8_t*>(
+            static_cast<const uint8_t*>(p) + 0x1fe);
+        if (state == 0) continue;
+        uint8_t retry = static_cast<uint8_t>(h);
+        unsigned int again = original(&retry, 1);
+        if (logs_left(&start_fix_logs)) info("start_retry", static_cast<int>(h), static_cast<int>(again));
+        if (again == 0) return again;
+    }
+    return result;
 }
 bool route_header(const uint8_t* codec, BtHdr* packet, uint16_t frames) {
     return dispatch.build_header(codec, packet, frames);
@@ -265,6 +301,29 @@ void install_generic_encoder(uintptr_t base) {
         return;
     }
     info("generic_encoder_installed", 1, 0);
+}
+
+// Repair the AVDTP START handle with symbols resolved by mangled name, so no
+// hardcoded address or version-specific offset is involved.
+void install_start_req(uintptr_t base) {
+    void* target = nullptr;
+    void* scb = nullptr;
+    SymbolQuery queries[] = {
+        {"_Z13AVDT_StartReqPhh", &target},
+        {"_Z15avdt_scb_by_hdlh", &scb},
+    };
+    if (resolve_symbols(kImage, base, queries, 2) != 2) {
+        info("start_req_unavailable", 0, 0);
+        return;
+    }
+    scb_by_hdl_backup = scb;
+    if (hook(target, reinterpret_cast<void*>(&route_start_req), &start_req_backup) != 0 ||
+        !start_req_backup) {
+        if (start_req_backup) unhook(target);
+        info("start_req_hook_failed", 0, 0);
+        return;
+    }
+    info("start_req_installed", 1, 0);
 }
 
 // Keeps the codecs whose encoder could be loaded.
@@ -368,6 +427,7 @@ void install() {
     info("installed", 9, static_cast<int>(codec_count()));
     install_session_restart(image.base);
     install_generic_encoder(image.base);
+    install_start_req(image.base);
 }
 void library_loaded(const char* name, void*) {
     if (!name) return;
