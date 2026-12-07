@@ -37,6 +37,7 @@ void* vendor_index_backup;
 void* vendor_valid_backup;
 void* vendor_init_backup;
 void* vendor_encoder_backup;
+void* generic_encoder_backup;
 void* header_backup;
 void* timestamp_backup;
 BaseConstruct base_construct;
@@ -153,6 +154,20 @@ const EncoderInterface* route_encoder(const uint8_t* codec) {
     if (codec_for_info(codec) && logs_left(&vendor_logs)) info("vendor_encoder_interface", result != nullptr, 0);
     return result;
 }
+// btif_a2dp_source_setup_codec() asks the GENERIC dispatcher for the software
+// encoder. The vendor-dispatch hook above only serves the stack-side provider;
+// without this route our codec has no software session and the audio HAL refuses
+// the A2DP output device. For every other codec we call the original dispatcher.
+const EncoderInterface* route_generic_encoder(const uint8_t* codec) {
+    const CodecPlugin* plugin = codec_for_info(codec);
+    if (plugin) {
+        const EncoderInterface* result = plugin->encoder();
+        if (logs_left(&vendor_logs)) info("generic_encoder", result != nullptr, plugin->index);
+        return result;
+    }
+    using GenericEncoder = const EncoderInterface* (*)(const uint8_t*);
+    return reinterpret_cast<GenericEncoder>(generic_encoder_backup)(codec);
+}
 bool route_header(const uint8_t* codec, BtHdr* packet, uint16_t frames) {
     return dispatch.build_header(codec, packet, frames);
 }
@@ -228,6 +243,28 @@ void install_session_restart(uintptr_t base) {
         }
     }
     info("session_restart_installed", 3, 0);
+}
+
+// The software-encoder gate used by btif_a2dp_source_setup_codec(). Optional:
+// when the symbol is absent the codecs still negotiate, but no software TX
+// session opens and the audio policy manager rejects the A2DP device.
+void install_generic_encoder(uintptr_t base) {
+    void* target = nullptr;
+    SymbolQuery query[] = {
+        {"_Z24A2DP_GetEncoderInterfacePKh", &target},
+    };
+    if (resolve_symbols(kImage, base, query, 1) != 1) {
+        info("generic_encoder_unavailable", 0, 0);
+        return;
+    }
+    if (hook(target, reinterpret_cast<void*>(&route_generic_encoder),
+             &generic_encoder_backup) != 0 ||
+        !generic_encoder_backup) {
+        if (generic_encoder_backup) unhook(target);
+        info("generic_encoder_hook_failed", 0, 0);
+        return;
+    }
+    info("generic_encoder_installed", 1, 0);
 }
 
 // Keeps the codecs whose encoder could be loaded.
@@ -330,6 +367,7 @@ void install() {
     }
     info("installed", 9, static_cast<int>(codec_count()));
     install_session_restart(image.base);
+    install_generic_encoder(image.base);
 }
 void library_loaded(const char* name, void*) {
     if (!name) return;
