@@ -55,8 +55,18 @@ uint8_t select_codec(void* object, const uint8_t* peer, bool is_capability,
     if (chosen.rate_mask & kRate96kMask) rates |= kRate96k;
     if (!rates) rates = kRate48k;
 
-    set_info(selected, config, kInfoSize);
-    set_info(field(object, kOta), config, kInfoSize);
+    // A2DP vendor codec info handed to the stack needs the AVDTP service-capability
+    // framing: [0]=LOSC (number of CIE bytes), [1]=media type, then the 12-byte
+    // CIE from make_config(). Without the 2-byte prefix A2DP_VendorCodecGetCodecId
+    // reads [codec_info+7] (0x02,0x04 here) instead of the 0x4c37 codec id, so the
+    // stack cannot recognise L2HC and emits an empty MEDIA_CODEC in SET_CONFIGURATION.
+    // init_capability() already writes this exact framing for the local SEP.
+    uint8_t framed[kInfoSize + 2] = {0};
+    framed[0] = 0x0c;   // LOSC: 12 CIE bytes follow
+    framed[1] = 0x00;   // media type: audio
+    memcpy(framed + 2, config, kInfoSize);
+    set_info(selected, framed, sizeof(framed));
+    set_info(field(object, kOta), framed, sizeof(framed));
     set_info(field(object, kPeerConfig), peer, kInfoSize);
     set_audio(object, kCurrent, rates);
     return kSuccess;

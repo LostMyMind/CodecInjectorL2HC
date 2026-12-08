@@ -54,7 +54,11 @@ bool init_capability(uint8_t* capability) {
     // correctly) but the advertised SEP never matched what was configured.
     capability[0] = 0x0c;  // LOSC: number of bytes that follow
     capability[1] = 0x00;  // Media Type: audio
-    make_capability(capability + 2);
+    // The stack sends this SEP block verbatim as SET_CONFIGURATION. It must be
+    // a valid chosen config, not the capability placeholder (rate 0x08,
+    // bitrate 0) that made the sink ABORT ~32 frames into the stream. The
+    // audible capture on this earbud uses rate 0x04 (48 kHz) / 0x0160.
+    make_config_cie(capability + 2);
     return true;
 }
 
@@ -91,6 +95,7 @@ const port::CodecPlugin kPlugin{
     get_encoder,
     build_header,
     packet_timestamp,
+    l2hc::make_config,
 };
 }  // namespace
 

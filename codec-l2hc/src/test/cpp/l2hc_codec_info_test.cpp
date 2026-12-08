@@ -19,12 +19,19 @@ int main() {
            parsed.bits_code == kBps24Code && parsed.rate_mask == 0x14);
     assert(supports_profile(kPeer));
 
-    // Config built from the peer: bitrate placeholder is big-endian 0x0160.
+    // Config built from the peer: 48 kHz and big-endian 0x0160, matching the
+    // audible SET_CONFIGURATION capture on this earbud.
     uint8_t config[kInfoSize];
     assert(make_config(kPeer, config));
     const int off = 0;  // serialize writes the bare 12-byte block (marker at 0)
     assert(config[off + 0] == kVendorType);
+    assert(config[off + 8] == kRate48kMask);
     assert(config[off + 9] == 0x01 && config[off + 10] == 0x60);
+
+    // The block handed to the stack as SET_CONFIGURATION must be identical.
+    uint8_t cie[kInfoSize];
+    make_config_cie(cie);
+    assert(memcmp(cie, config, kInfoSize) == 0);
 
     // A local capability has the marker at 0; both shapes must be recognised.
     uint8_t capability[kInfoSize];

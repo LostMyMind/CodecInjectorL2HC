@@ -131,6 +131,7 @@ const port::CodecPlugin kPlugin{
     encoder,
     build_header,
     packet_timestamp,
+    nullptr,  // make_config: SSC SEP mirrors its own CIE; no rewrite needed
 };
 }  // namespace
 

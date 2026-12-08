@@ -87,17 +87,32 @@ void make_capability(uint8_t* out) {
     serialize({kCodecL2hcV2, kBps24Code, kRate96kLegacyMask, 0}, out);
 }
 
+void make_config_cie(uint8_t* out) {
+    // On-wire evidence from this exact earbud, not from a different phone/SEP:
+    //   work/logs/snoop-145603.log (26561 consecutive media packets, audible)
+    //   work/logs/xiaomi/snoop10.log (3977 consecutive media packets, audible)
+    // both carry the phone->earbud SET_CONFIGURATION block
+    //   00 FF 7D 02 00 00 37 4C 02 04 01 60
+    // i.e. one rate (48 kHz, 0x04) and bitrate 0x0160 (mask 320|192|144), which
+    // is inside the peer's declared 0x0160. The previous 0x14/0x0F70 value came
+    // from a different capture; it advertises 96 kHz and 960/640 kbps that this
+    // earbud never declared, and the sink ABORTs after ~32 frames.
+    // The stack sends this block verbatim as SET_CONFIGURATION, so it has to be
+    // the *chosen config*, not the wide capability mask.
+    serialize({kCodecL2hcV2, kBps24Code, kRate48kMask, 0x0160}, out);
+}
+
 bool make_config(const uint8_t* peer, uint8_t* out) {
     Info parsed;
     if (!parse(peer, &parsed) || parsed.codec_id != kCodecL2hcV2 ||
         parsed.bits_code != kBps24Code)
         return false;
-    // Configure the rate the PEER advertised, preferring 96 kHz: the legacy
-    // port ran 96000/960/640 on this phone for minutes without a single write
-    // failure, and that is the configuration worth reproducing first. 48 kHz is
-    // the fallback when the peer does not offer 96.
+    // Pick 48 kHz first: it is the rate in the audible SET_CONFIGURATION
+    // captures for this earbud (0x04 / 0x0160), and the encoder must run at the
+    // same rate as the config we put on the wire. 96 kHz was tried with a
+    // 0x14/0x0F70 config and ABORTed after 32 frames; keep it only as a
+    // fallback for peers that do not offer 48 kHz.
     uint8_t rate = 0;
-    // Align with the legacy stable path: 48 kHz / 480 samples / 320 kbps.
     if (parsed.rate_mask & kRate48kMask) {
         rate = kRate48kMask;
     } else if (parsed.rate_mask & kRate96kMask) {
@@ -106,8 +121,8 @@ bool make_config(const uint8_t* peer, uint8_t* out) {
         rate = kRate96kLegacyMask;
     }
     if (!rate) return false;
-    // 0x0160 is what the captured SET_CONFIGURATION carries in the bitrate
-    // field; the previous code always wrote zero there.
+    // 0x0160 matches both the peer's declared bitrate mask and the audible
+    // SET_CONFIGURATION capture. The previous code wrote zero here.
     serialize({kCodecL2hcV2, kBps24Code, rate, 0x0160}, out);
     return true;
 }

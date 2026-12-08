@@ -29,6 +29,11 @@ struct CodecPlugin {
     const EncoderInterface* (*encoder)();
     bool (*build_header)(const uint8_t* codec_info, BtHdr* packet, uint16_t frames);
     bool (*packet_timestamp)(const uint8_t* codec_info, const uint8_t* data, uint32_t* timestamp);
+    // Optional: rewrite A2dpCodecConfigExt::setCodecConfig's result buffer with
+    // this codec's chosen config, parsed from the peer capability. The generic
+    // Ext implementation leaves vendor codecs' config empty, so a codec that
+    // needs a real CIE in SET_CONFIGURATION supplies it here. nullptr = pass through.
+    bool (*make_config)(const uint8_t* peer, uint8_t* result);
 };
 
 constexpr size_t kMaxCodecs = 8;

@@ -5,7 +5,9 @@
 
 #include "l2hc_interface.h"
 
+#include <math.h>
 #include <string.h>
+#include <time.h>
 
 #include "codec_object.h"
 #include "l2hc_codec_info.h"
@@ -26,9 +28,14 @@ constexpr uint32_t kBits = 24;
 constexpr uint32_t kBytesPerSample = kBits / 8;
 constexpr uint32_t kIntervalMs = 10;
 
-// Bit rates in kbps. L2HC V2 on this chipset offers 320/192/144; the reference
-// capture from a Huawei phone carries 0x0160 (352) as its placeholder. The
-// developer modes follow the other codecs' 0=adaptive / 1=high / 2=mid / 3=low.
+// Bit rates in kbps. The earbud's L2HC V2 SEP (0x4C37) advertises bitrate
+// mask 0x058 = 320|192|144 kbps -- it does NOT list 640/960. The legacy port
+// ran this same earbud at 320 kbps and streamed stably; feeding it 640 (the
+// previous default) made it ABORT with ErrorCode:1 after ~32 frames. Keep
+// every mode inside the peer-declared set. The on-wire SET_CONFIGURATION still
+// carries Huawei's broad 0x0F70 mask (what the working session used); what
+// matters is that the *actual* encoder rate stays within the peer's 0x058.
+// Developer modes keep 0=adaptive / 1=high / 2=mid / 3=low semantics.
 constexpr uint32_t kDefaultBitrate = 320;
 constexpr uint32_t kBitrateHigh = 320;
 constexpr uint32_t kBitrateMedium = 192;
@@ -58,12 +65,52 @@ uint32_t sample_rate;
 uint32_t frame_samples;
 uint32_t block_bytes;
 uint64_t previous_tick;
+uint64_t pacing_clock;      // monotonic send clock, independent of stack tick jitter
+uint32_t catchup_frames;    // diagnostic: frames emitted in catch-up ticks
 bool faulted;
 uint32_t quality_mode = 0;  // atomic: written from the control thread
+
+uint64_t now_us() {
+    timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<uint64_t>(ts.tv_sec) * 1000000ULL +
+           static_cast<uint64_t>(ts.tv_nsec) / 1000ULL;
+}
+
+// --- DIAGNOSTIC: inject a known nonzero PCM tone to localize the silence ---
+// The diagnostic served its purpose: field logs confirm the software session,
+// encoder, packetizer and AVDT write path all run (raw_fmq_read got==want==2880,
+// write_req a=1 b=0). The earbud then ABORTs the stream (avdt ErrorCode:1) after
+// ~32 frames of synthetic tone. Put the REAL FMQ PCM back on the wire so the
+// sink receives music instead of a 1 kHz test signal.
+constexpr bool kInjectTone = false;
+constexpr int32_t kToneAmplitude = 6000000;  // 24-bit signed peak ~8388607
+uint64_t tone_phase;                          // cumulative samples, keeps phase continuous
+uint32_t inject_logs;
+uint32_t raw_read_logs;
+
+void fill_tone(uint8_t* dst, uint32_t frames, uint32_t rate) {
+    const double step = 2.0 * 3.141592653589793 * 1000.0 / static_cast<double>(rate);
+    for (uint32_t i = 0; i < frames; ++i) {
+        const int32_t value = static_cast<int32_t>(
+            kToneAmplitude * sin(static_cast<double>(tone_phase + i) * step));
+        uint8_t* s = dst + i * kChannels * kBytesPerSample;
+        for (uint32_t c = 0; c < kChannels; ++c) {
+            uint8_t* p = s + c * kBytesPerSample;
+            p[0] = static_cast<uint8_t>(value & 0xff);
+            p[1] = static_cast<uint8_t>((value >> 8) & 0xff);
+            p[2] = static_cast<uint8_t>((value >> 16) & 0xff);
+        }
+    }
+    tone_phase += frames;
+}
+// --- end diagnostic ---
 
 void reset() {
     pcm_fill = 0;
     previous_tick = 0;
+    pacing_clock = 0;
+    catchup_frames = 0;
     faulted = false;
     packets.reset();
 }
@@ -77,14 +124,20 @@ void cleanup() {
 }
 
 uint32_t codec_rate(void* codec) {
-    // The selected configuration lives in the codec object's OTA block; byte 8
-    // is the one-hot rate mask (Huawei: 0x04=48k, 0x10=96k). Mirror the stack's
-    // rate so the encoder and the PCM session agree.
+    // Read the one-hot rate mask from the parsed CIE, not from a fixed offset.
+    // select_codec() now stores the framed config ([0x0c][0x00][12-byte CIE]) in
+    // kOta so the stack emits a valid SET_CONFIGURATION; that shifts the CIE by
+    // two bytes, so a literal kOta[8] lands on the codec-id low byte (0x4c),
+    // whose 0x08 bit was misread as the legacy 96k mask -- configuring the
+    // encoder at 96 kHz while the on-wire config says 48 kHz. The sink then
+    // closes the stream ~4.5 s in. parse() scans for the 0xFF marker and works
+    // for both the framed and the bare 12-byte layout.
     if (!codec) return 48000;
-    const uint8_t mask = port::codec_object::field(codec, port::codec_object::kOta)[8];
-    // Only a 96k bit selects the 96k encoder. 48k is the default when the peer
-    // negotiates 48k only; treating any usable bit as 96k underflows the PCM read.
-    return (mask & (kRate96kMask | kRate96kLegacyMask)) ? 96000 : 48000;
+    Info parsed;
+    if (!parse(port::codec_object::field(codec, port::codec_object::kOta), &parsed))
+        return 48000;
+    // Only a real 96k bit selects the 96k encoder; 48k is the default.
+    return (parsed.rate_mask & (kRate96kMask | kRate96kLegacyMask)) ? 96000 : 48000;
 }
 
 void init(const port::PeerParams* peer, void* codec, Read read, Enqueue write) {
@@ -111,36 +164,90 @@ void init(const port::PeerParams* peer, void* codec, Read read, Enqueue write) {
 uint64_t interval_ms() { return kIntervalMs; }
 int effective_frame_size() { return static_cast<int>(packets.capacity()); }
 
-void send_frames(uint64_t timestamp_us) {
+void send_frames(uint64_t /*timestamp_us*/) {
+    // Pacing now uses a monotonic wall clock; the stack's timestamp argument
+    // is intentionally ignored because its 19 ms jitter caused the underruns.
     if (!vendor_ready() || !read_pcm || !enqueue || faulted) return;
     if (block_bytes == 0 || block_bytes > sizeof(pcm)) return;
-    // The stack feeds at ~100 Hz; hold our own 10 ms deadline so we do not
-    // produce more audio time than wall clock.
-    if (previous_tick && timestamp_us + 1 < previous_tick + kIntervalMs * 1000) return;
-    previous_tick = timestamp_us;
 
-    if (pcm_fill < block_bytes) {
-        const uint32_t want = block_bytes - pcm_fill;
-        const uint32_t got = read_pcm(pcm + pcm_fill, want);
-        if (got > want) {  // never trust a foreign callback's count
+    // The Android 17 A2DP enqueue tick is NOT a stable 10 ms: measured on-device
+    // it runs at ~92/s with one 19 ms gap every ~13 ticks (logcat and btsnoop
+    // agree). Driving one frame per callback therefore produced ~92 frames/s,
+    // while RTP advanced 480 samples per frame -> ~44.7k samples/s against the
+    // sink's 48 kHz clock. That 7% deficit drains the earbud jitter buffer
+    // every few seconds (the audible "cut out every 4 s").
+    //
+    // Pace off a monotonic wall clock instead: on each callback emit as many
+    // frames as actually elapsed 10 ms slots. The stack skipped a read on the
+    // missed tick, so the FMQ has the extra PCM buffered -- read it and catch
+    // up. Since AudioTrack writes in real time, this converges to exactly
+    // 100 frames/s = 48 kHz without ever advancing RTP on un-emitted frames.
+    const uint64_t now = now_us();
+    if (pacing_clock == 0) pacing_clock = now;
+    uint64_t elapsed = now > pacing_clock ? now - pacing_clock : 0;
+    const uint64_t slot = static_cast<uint64_t>(kIntervalMs) * 1000;
+    uint32_t due = static_cast<uint32_t>(elapsed / slot);
+    // A long stall (AVRCP pause / codec restart) must not dump a burst of
+    // stale frames. Re-anchor to now and emit a single fresh frame instead.
+    if (elapsed > 100 * 1000) {
+        pacing_clock = now;
+        due = 1;
+    }
+    if (due == 0) return;
+    if (due > 4) due = 4;  // bound catch-up work in one callback
+
+    uint32_t emitted = 0;
+    for (uint32_t i = 0; i < due; ++i) {
+        if (!kInjectTone && pcm_fill < block_bytes) {
+            const uint32_t want = block_bytes - pcm_fill;
+            const uint32_t got = read_pcm(pcm + pcm_fill, want);
+            if (got > want) {  // never trust a foreign callback's count
+                faulted = true;
+                return;
+            }
+            // DIAGNOSTIC: log the raw FMQ read once in a while to prove it is still zero.
+            if (raw_read_logs++ < 4)
+                info("raw_fmq_read", static_cast<int>(got), static_cast<int>(want));
+            pcm_fill += got;
+            if (pcm_fill < block_bytes) break;  // genuinely short: keep partial, no clock advance
+        }
+
+        if (kInjectTone) {
+            // Override the whole block with a known 1 kHz tone, ignoring whatever
+            // the empty FMQ delivered. frame_samples per channel, 24-bit stereo.
+            fill_tone(pcm, frame_samples, sample_rate);
+            pcm_fill = 0;
+            if (inject_logs++ < 4)
+                info("inject_tone", static_cast<int>(frame_samples), static_cast<int>(sample_rate));
+        }
+
+        alignas(8) uint8_t out[kMaxFrameBytes];
+        const int size = vendor_encode(pcm, block_bytes, out, sizeof(out));
+        pcm_fill = 0;
+        if (size <= 0) {
             faulted = true;
+            info("l2hc_encode_error", size, 0);
             return;
         }
-        pcm_fill += got;
-        if (pcm_fill < block_bytes) return;  // short read: keep the partial block
+        if (!packets.emit(out, static_cast<size_t>(size), block_bytes, frame_samples)) {
+            faulted = true;
+            info("l2hc_emit_error", size, 0);
+            return;
+        }
+        ++emitted;
     }
 
-    alignas(8) uint8_t out[kMaxFrameBytes];
-    const int size = vendor_encode(pcm, block_bytes, out, sizeof(out));
-    pcm_fill = 0;
-    if (size <= 0) {
-        faulted = true;
-        info("l2hc_encode_error", size, 0);
-        return;
-    }
-    if (!packets.emit(out, static_cast<size_t>(size), block_bytes, frame_samples)) {
-        faulted = true;
-        info("l2hc_emit_error", size, 0);
+    // Advance by what we actually put on the wire. If a PCM short read stopped
+    // us early, pacing_clock lags and the next callback catches up -- RTP time
+    // is never credited for audio that was not emitted.
+    if (emitted) {
+        pacing_clock += static_cast<uint64_t>(emitted) * slot;
+        catchup_frames += (emitted - 1);
+        // Periodic pacing telemetry: a healthy stream keeps catchup near zero
+        // after it has converged; a big number means the stack is still
+        // skipping ticks and catch-up is doing its job.
+        if ((raw_read_logs & 0x3ff) == 0)
+            info("pacing", static_cast<int>(emitted), static_cast<int>(catchup_frames));
     }
 }
 

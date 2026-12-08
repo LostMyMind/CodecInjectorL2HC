@@ -45,6 +45,11 @@ bool parse(const uint8_t* info, Info* out);
 bool supports_profile(const uint8_t* info);
 // The local SEP capability (12 bytes).
 void make_capability(uint8_t* out);
+// The on-wire configuration the stack must send in SET_CONFIGURATION. Captured
+// from a working Huawei session: rate 0x14 (48|96) and bitrate mask 0x0F70.
+// The stack may send the SEP capability verbatim as the config, so the SEP
+// capability and this block must both be a valid, negotiable configuration.
+void make_config_cie(uint8_t* out);
 // The configuration for that profile; false when the peer does not support it.
 bool make_config(const uint8_t* peer, uint8_t* out);
 

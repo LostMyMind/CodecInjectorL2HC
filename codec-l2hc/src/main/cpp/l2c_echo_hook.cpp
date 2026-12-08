@@ -21,11 +21,16 @@ using SendPeerReq = void (*)(void*, uint8_t*, uint16_t);
 using EchoResponse = int (*)(const void*, int, const uint8_t*, uint16_t);
 // l2cu_find_lcb_by_bd_addr(const RawAddress& addr, tBT_TRANSPORT transport) -> tL2C_LCB*
 using FindLcbByBd = void* (*)(const void*, int);
+// bta_av_conn_cback(uint8 handle, const RawAddress& addr, uint8 event,
+//                   tAVDT_CTRL* ctrl, uint8 scb_index)  -- AVDTP link-up,
+// early enough to inject our Echo1 before GET_CAPABILITIES.
+using AvdtConnCb = void (*)(uint8_t, const void*, uint8_t, void*, uint8_t);
 
 constexpr char kSymDataCb[] = "_ZL16l2c_echo_data_cbRK10RawAddresstPhh";
 constexpr char kSymSendReq[] = "_Z23l2cu_send_peer_echo_reqP8tL2C_LCBPht";
 constexpr char kSymResponse[] = "_ZL17l2c_echo_responseRK10RawAddressiPht";
 constexpr char kSymFindLcb[] = "_Z24l2cu_find_lcb_by_bd_addrRK10RawAddress13tBT_TRANSPORT";
+constexpr char kSymConnCb[] = "_Z17bta_av_conn_cbackhRK10RawAddresshP10tAVDT_CTRLh";
 
 std::atomic<bool> g_enabled{true};
 std::atomic<bool> g_installed{false};
@@ -34,6 +39,7 @@ EchoDataCb original_data_cb = nullptr;
 SendPeerReq send_peer_req = nullptr;
 EchoResponse echo_response = nullptr;
 FindLcbByBd find_lcb_by_bd = nullptr;
+AvdtConnCb original_conn_cb = nullptr;
 
 State state;
 
@@ -47,6 +53,10 @@ uint32_t now_ms() {
 // buffers are safe and keep the callback frame small.
 uint8_t s_response[64];
 uint8_t s_request[64];
+// Separate scratch for the proactive path: bta_av_conn_cback and the L2CAP
+// echo data callback can run on different threads, so they must not share the
+// request buffer.
+uint8_t s_proactive[64];
 
 // msgid 45 = svc 0x08 / cmd 0x0a: the audio-capability exchange. The earbud asks
 // once before SET_CONFIGURATION and again right after it; a Huawei phone answers
@@ -75,18 +85,24 @@ constexpr uint8_t kServiceCap[10] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
 unsigned int s_sid_logs;
 unsigned int s_ack_logs;
 
-void send_request(const uint8_t* bd, const uint8_t* frame, int len) {
-    if (!send_peer_req || !find_lcb_by_bd || !bd || len <= 0) return;
+bool send_request(const uint8_t* bd, const uint8_t* frame, int len) {
+    if (!send_peer_req || !find_lcb_by_bd || !bd || len <= 0) return false;
     // tBT_TRANSPORT_BR_EDR = 1. Resolve lcb from the address rather than
     // reading lcb+0x38: no struct layout dependency.
     void* lcb = find_lcb_by_bd(bd, 1);
     if (!lcb) {
-        port::info("echo_lcb_missing", 0, 0);
-        return;
+        // This fires on every 10 ms A2DP enqueue tick when no LCB is present;
+        // logging it unconditionally floods logcat and loads the same thread
+        // that pads our audio. Throttle to one line per 10 s (1024 calls).
+        static unsigned int missing_logs;
+        if ((missing_logs++ & 0x3ff) == 0)
+            port::info("echo_lcb_missing", 0, 0);
+        return false;
     }
     send_peer_req(lcb, const_cast<uint8_t*>(frame), static_cast<uint16_t>(len));
     state.note_tx(frame, static_cast<size_t>(len));
     port::info("echo_req_sent", len, frame[1]);
+    return true;
 }
 
 void hook_data_cb(const void* addr, uint16_t len, uint8_t* data, uint16_t id) {
@@ -251,6 +267,39 @@ void hook_data_cb(const void* addr, uint16_t len, uint8_t* data, uint16_t id) {
     (void)handled;
 }
 
+// Proactive Echo1 on AVDTP link-up. The passive path waits for the peer to
+// speak first (lk->seen), which pushes our SDP exchange — and therefore the
+// earbud's L2HC capability advertisement — past the initial codec negotiation.
+// By sending the same Echo1 request as soon as the AVDTP signaling link comes
+// up, L2HC can be present in selectable capabilities at connect time, matching
+// the "fresh connection current" timing that lets SSC establish its software
+// session cleanly.
+//
+// Guards:
+//   - one attempt per peer per session (sent_sdp), identical to passive path;
+//   - only set sent_sdp if send actually succeeded (LCB resolved), so a too-
+//     early call with no LCB still leaves the passive retry available;
+//   - only when enabled; always forward the event to the original callback.
+void hook_conn_cb(uint8_t handle, const void* addr, uint8_t event, void* ctrl,
+                  uint8_t scb_index) {
+    if (g_enabled.load(std::memory_order_relaxed) && addr) {
+        const uint8_t* bd = static_cast<const uint8_t*>(addr);
+        Link* lk = state.link(bd, true, now_ms());
+        if (lk && !lk->seen && !lk->sent_sdp && !lk->negotiated) {
+            int qlen = build_echo1_request(s_proactive, sizeof(s_proactive),
+                                           kDefaultEcho1);
+            if (qlen > 0) {
+                if (send_request(bd, s_proactive, qlen)) {
+                    lk->sent_sdp = true;
+                    port::info("echo_proactive", event, qlen);
+                }
+            }
+        }
+    }
+    if (original_conn_cb)
+        original_conn_cb(handle, addr, event, ctrl, scb_index);
+}
+
 }  // namespace
 
 bool install(const port::StackApi& stack) {
@@ -259,30 +308,51 @@ bool install(const port::StackApi& stack) {
     void* send_req = nullptr;
     void* response = nullptr;
     void* find_lcb = nullptr;
+    void* conn_cb = nullptr;
     port::SymbolQuery queries[] = {
         {kSymDataCb, &data_cb},
         {kSymSendReq, &send_req},
         {kSymResponse, &response},
         {kSymFindLcb, &find_lcb},
+        {kSymConnCb, &conn_cb},
     };
-    size_t found = port::resolve_symbols(stack.image, stack.base, queries, 4);
-    port::info("echo_symbols", static_cast<int>(found), 4);
-    // All four must resolve; a partial set cannot sustain the handshake.
-    if (found != 4) return false;
+    // conn_cback is optional: if this stack build hides it, proactive Echo1
+    // is simply unavailable and the original passive path still works.
+    size_t found = port::resolve_symbols(stack.image, stack.base, queries, 5);
+    port::info("echo_symbols", static_cast<int>(found), 5);
+    // The four core symbols must resolve; a partial set cannot sustain the
+    // passive handshake at all.
+    if (data_cb && send_req && response && find_lcb) {
+        send_peer_req = reinterpret_cast<SendPeerReq>(send_req);
+        echo_response = reinterpret_cast<EchoResponse>(response);
+        find_lcb_by_bd = reinterpret_cast<FindLcbByBd>(find_lcb);
 
-    send_peer_req = reinterpret_cast<SendPeerReq>(send_req);
-    echo_response = reinterpret_cast<EchoResponse>(response);
-    find_lcb_by_bd = reinterpret_cast<FindLcbByBd>(find_lcb);
-
-    void* backup = nullptr;
-    if (port::add_hook(data_cb, reinterpret_cast<void*>(&hook_data_cb), &backup) != 0) {
-        port::info("echo_hook_failed", 0, 0);
-        return false;
+        void* backup = nullptr;
+        if (port::add_hook(data_cb, reinterpret_cast<void*>(&hook_data_cb),
+                           &backup) == 0 && backup) {
+            original_data_cb = reinterpret_cast<EchoDataCb>(backup);
+        } else {
+            port::info("echo_hook_failed", 0, 0);
+        }
     }
-    original_data_cb = reinterpret_cast<EchoDataCb>(backup);
+
+    // Proactive Echo1 hook on AVDTP link-up. Install independently of the
+    // passive path: even if data_cb failed, an early Echo1 can still help.
+    if (conn_cb && send_peer_req && find_lcb_by_bd) {
+        void* conn_backup = nullptr;
+        if (port::add_hook(conn_cb, reinterpret_cast<void*>(&hook_conn_cb),
+                           &conn_backup) == 0 && conn_backup) {
+            original_conn_cb = reinterpret_cast<AvdtConnCb>(conn_backup);
+            port::info("echo_conn_installed", 0, 0);
+        } else {
+            port::info("echo_conn_hook_failed", 0, 0);
+        }
+    }
+
     g_installed.store(true);
     port::info("echo_installed", 0, 0);
-    return true;
+    // Installed only if at least the data path is live.
+    return send_peer_req != nullptr && find_lcb_by_bd != nullptr;
 }
 
 void set_enabled(bool enabled) {
