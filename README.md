@@ -14,7 +14,7 @@ Spatializer and head tracking driven by the earbuds:
 |---|---|---|---|
 | Samsung Galaxy Buds | SSC 48 kHz, SSC UHQ 96 kHz | Dolby Spatializer | turn and nod, from the Galaxy Buds manager's session |
 | Apple AirPods | AAC-ELD 48 kHz | Dolby Spatializer | turn and nod, over HyperOS' own AirPods channel |
-| Huawei FreeClip 2 | L2HC 2.0 48/96 kHz, up to 960 kbps (overclocked) | Dolby Spatializer | — |
+| Huawei FreeClip 2 | L2HC 2.0 48/96 kHz, up to 960 kbps (L2HC tiers above the earbud's declared 320) | Dolby Spatializer | — |
 
 Tested with Galaxy Buds4 Pro, AirPods Pro 3 and Huawei FreeClip 2.
 
@@ -59,20 +59,23 @@ Tested with Galaxy Buds4 Pro, AirPods Pro 3 and Huawei FreeClip 2.
 | Setting | Bitrate | Relative to the earbud's declared capability |
 |---|---|---|
 | Adaptive bitrate | 960 → 640 → 320 → 192 kbps | starts at the top step, steps down on ACL congestion and recovers after a long clean run |
-| Prefer audio quality (960) | 960 kbps | **overclocked** |
-| Prefer audio quality (640) | 640 kbps | **overclocked** |
+| Prefer audio quality (960) | 960 kbps | standard L2HC tier, above the earbud's declared 320 kbps |
+| Prefer audio quality (640) | 640 kbps | standard L2HC tier, above the earbud's declared 320 kbps |
 | Balanced | 320 kbps | highest step within the declared capability |
 | Prefer connection | 192 kbps | within the declared capability |
 
-- **Capability ceiling and overclocking.** Under L2HC 2.0 the FreeClip 2 declares only up to 320 kbps
-  and 24-bit depth; it never declares 640 kbps, yet forcing higher bitrates proved stable in testing,
-  so this project offers **overclocked** steps, not guaranteed on other earbuds. The early ABORT
-  after roughly 32 frames was caused by the CIE advertising a sample-rate/bitrate combination
-  (`0x0F70`) the earbud had never declared, not by the bitrate itself; 96 kHz and 960 kbps are both
-  verified stable now. According to third-party reviews, the FreeClip 2 can also reach 1500 kbps on
-  HarmonyOS NEXT, but that tier needs earbud-side capability negotiation, a vendor property, UHD
-  configuration and controller-specific firmware support that this phone does not provide — it is
-  not reachable from the host alone. For a conservative setup, choose 320 kbps or the adaptive step.
+- **Capability ceiling and tiers above the earbud's declaration.** L2HC 2.0 defines an eight-step
+  bitrate ladder (960/640/528/320/256/192/144/96 kbps), so 640 and 960 are standard L2HC rates —
+  not an overclock of the codec. The FreeClip 2's CIE declares only 320/192/144 kbps (mask `0x0160`)
+  and 24-bit depth; it never declares 640 or 960, so selecting those tiers makes **the earbud** run
+  above its declared capability. That proved stable in testing, but is not guaranteed on other
+  earbuds. The early ABORT after roughly 32 frames was caused by the CIE advertising a sample-rate/
+  bitrate combination (`0x0F70`) the earbud had never declared, not by the bitrate itself; 96 kHz and
+  960 kbps are both verified stable now. According to third-party reviews, the FreeClip 2 can also
+  reach 1500 kbps on HarmonyOS NEXT, but that tier needs earbud-side capability negotiation, a vendor
+  property, UHD configuration and controller-specific firmware support that this phone does not
+  provide — it is not reachable from the host alone. For a conservative setup, choose 320 kbps or the
+  adaptive step.
 
 ### Spatial audio and head tracking
 
