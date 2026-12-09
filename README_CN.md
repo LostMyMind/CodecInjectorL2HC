@@ -2,14 +2,19 @@
 
 [中文](README_CN.md) | [English](README.md)
 
+> 本项目 Fork 自 [@wxxsfxyzm 的 CodecInjector](https://github.com/wxxsfxyzm/CodecInjector) 仓库，并在其基础上二次开发，新增了对 L2HC 2.0 的支持。
+>
+> **请注意：本项目大量使用 AI 辅助开发，而我使用的 AI 模型能力不如原作者。因此，如果没有 L2HC 的使用需求，建议优先使用[上游原项目](https://github.com/wxxsfxyzm/CodecInjector)。**
+
 一个面向运行 HyperOS 4 的小米手机的 LSPosed 模块，把厂商蓝牙编解码器作为软件编码器注入系统蓝牙协议栈，空间音频由手机自带的 Dolby Spatializer 渲染，头部追踪由耳机驱动：
 
 | 耳机 | 编解码器 | 空间音频 | 头部追踪 |
 |---|---|---|---|
 | 三星 Galaxy Buds | SSC 48 kHz、SSC UHQ 96 kHz | Dolby Spatializer | 转头与点头，来自 Galaxy Buds 管理器自身的会话 |
 | Apple AirPods | AAC-ELD 48 kHz | Dolby Spatializer | 转头与点头，走 HyperOS 自带的 AirPods 通道 |
+| 华为 FreeClip 2 | L2HC 2.0 48/96 kHz、最高 640 kbps（超频） | Dolby Spatializer | — |
 
-已在 Galaxy Buds4 Pro 和 AirPods Pro 3 上测试。
+已在 Galaxy Buds4 Pro、AirPods Pro 3 和华为 FreeClip 2 上测试。
 
 ## 功能特性
 
@@ -24,6 +29,21 @@
 - **AAC-ELD。** 苹果的 AAC-ELD（厂商 `0x004c`、编解码器 `0x8001`）注册为厂商编解码器索引 17、编解码器 ID `0x0000008001004cff`，采用苹果音源所发送的配置（48 kHz 立体声、480 采样帧、265 kbps CBR、苹果的 AU 封装）。编码使用蓝牙协议栈自带的 FDK AAC 编码器。
 - **HyperOS 的 AirPods 页面。** 系统空间音频开关被替换为本模块的下拉项（关闭、固定、头部追踪；按设备生效），并移除 AAC 开关（在 AAC-ELD 激活时切换它会让音频流静音）。
 
+### 华为 L2HC 2.0（FreeClip 2）
+
+- **L2HC 2.0 48 kHz 与 96 kHz。** 注册为厂商编解码器索引 16、编解码器 ID `0x0000004c37027dff`（vendor `0x027d`、codec `0x4c37`），24-bit，按华为协议栈的方式协商。采样率跟随系统开发者选项的「蓝牙音频采样率」下拉并跨连接保存；切换后自动重协商、重建会话，无需重连。
+- **栈原生编码路径。** 复用蓝牙协议栈自带的华为 `libl2hcV2.so` 编码器（随 APK 打包），经栈自身的 enqueue 路径发包，不做 offload，也不另开直连通道。编码前同样经过 Dolby Spatializer 渲染。
+- **码率档位。** 开发者选项里新增「L2HC 播放质量」，文案与 LDAC 一致：
+
+| 档位 | 码率 | 相对耳机声明的能力 |
+|---|---|---|
+| 自适应比特率 | 640 → 320 → 192 kbps | 从超频档起步，遇 ACL 拥塞自动降档，长时间无失败后恢复 |
+| 偏重音频质量 | 640 kbps | **超频** |
+| 兼顾音频和连接质量 | 320 kbps | 声明范围内的最高档 |
+| 偏重连接质量 | 192 kbps | 声明范围内 |
+
+- **关于 640 kbps 的局限。** 耳机的 SET_CONFIGURATION 只声明 `0x0160`（320/192/144 kbps）的码率掩码，从未声明 640 kbps。640 是在这副耳机上连续播放验证过稳定的**超频档**，不保证在其他耳机上同样可用；96 kHz 与 640 kbps 这类超出声明的值，在早期实现中会让对方约 32 帧后 ABORT。追求稳妥可选 320 kbps 或自适应档。
+
 ### 空间音频与头部追踪
 
 - **渲染。** 编码前，PCM 先经过手机的 Dolby Spatializer，调用方式与该音频效果 HAL 被系统 Spatializer 使用的方式一致（AIDL audio effect HAL）。
@@ -34,7 +54,7 @@
 
 ### Android 设置
 
-- 开发者选项中把 SSC 和 AAC-ELD 列为蓝牙编解码器，并提供 SSC 播放质量设置。
+- 开发者选项中把 SSC、AAC-ELD 和 L2HC 列为蓝牙编解码器，并提供 SSC 与 L2HC 的播放质量设置。
 - 设备详情页标注正在使用的编解码器。
 
 ## 支持的设备
@@ -45,7 +65,8 @@
 
 ## 环境要求
 
-- 无需本仓库之外的任何东西：SSC 和 AAC-ELD 编码器都由源码构建。
+- 无需本仓库之外的任何东西：SSC 和 AAC-ELD 编码器都由源码构建。L2HC 编码器为华为的
+  `libl2hcV2.so`，已随本仓库的 `app/src/main/jniLibs/arm64-v8a/` 提供。
 - Android SDK platform 37、NDK `30.0.16138531`、CMake 4.1.2。
 
 ## 构建与安装
@@ -94,7 +115,10 @@ codec-ssc/                SSC 与 Galaxy Buds：编解码器插件、编码流�
                           设置桥、Buds 姿态点按
 codec-aeld/               面向 AirPods 的 AAC-ELD：编解码器插件、FDK 编码器、AU/RTP 封包、
                           AACP 运动会话、AirPods 设置页
+codec-l2hc/               面向华为耳机的 L2HC 2.0：编解码器插件、华为 vendor 编码器绑定、
+                          48/96 kHz 协商、码率阶梯与自适应、设置质量桥
 app/                      LSPosed 入口，以及连接核心与各编解码器的 native 库
+                          （含随附的 libl2hcV2.so）
 scripts/host-tests.sh     各模块的 native 主机测试（src/test/cpp）
 hidden-api/               仅供编译的隐藏框架 API 桩（不打包）
 tools/                    探针（Dolby HAL 客户端、FDK AAC-ELD 编码器、SSC 参考/追踪、

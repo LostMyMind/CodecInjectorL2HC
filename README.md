@@ -2,6 +2,10 @@
 
 [中文](README_CN.md) | [English](README.md)
 
+> This project is forked from [@wxxsfxyzm's CodecInjector](https://github.com/wxxsfxyzm/CodecInjector) and developed further on top of it, adding support for L2HC 2.0.
+>
+> **Note: this project makes heavy use of AI-assisted development, and the AI model I used is less capable than the original author's. If you have no need for L2HC, please prefer the [upstream project](https://github.com/wxxsfxyzm/CodecInjector).**
+
 An LSPosed module for Xiaomi phones running HyperOS 4 that injects vendor Bluetooth codecs into the
 system Bluetooth stack as software encoders, with spatial audio rendered by the phone's own Dolby
 Spatializer and head tracking driven by the earbuds:
@@ -10,8 +14,9 @@ Spatializer and head tracking driven by the earbuds:
 |---|---|---|---|
 | Samsung Galaxy Buds | SSC 48 kHz, SSC UHQ 96 kHz | Dolby Spatializer | turn and nod, from the Galaxy Buds manager's session |
 | Apple AirPods | AAC-ELD 48 kHz | Dolby Spatializer | turn and nod, over HyperOS' own AirPods channel |
+| Huawei FreeClip 2 | L2HC 2.0 48/96 kHz, up to 640 kbps (overclocked) | Dolby Spatializer | — |
 
-Tested with Galaxy Buds4 Pro and AirPods Pro 3.
+Tested with Galaxy Buds4 Pro, AirPods Pro 3 and Huawei FreeClip 2.
 
 ## Features
 
@@ -38,6 +43,32 @@ Tested with Galaxy Buds4 Pro and AirPods Pro 3.
   (off, fixed, head tracking; per device), and the AAC switch is removed (switching it with AAC-ELD
   active leaves the stream silent).
 
+### Huawei L2HC 2.0 (FreeClip 2)
+
+- **L2HC 2.0 at 48 kHz and 96 kHz.** Registered as vendor codec index 16 with codec ID
+  `0x0000004c37027dff` (vendor `0x027d`, codec `0x4c37`), 24-bit, negotiated the way Huawei's
+  stack does it. The sample rate follows the system "Bluetooth audio sample rate" developer option
+  and is remembered across connections; switching it renegotiates and restarts the session
+  automatically, with no need to reconnect.
+- **Native stack encoding path.** Reuses the stack's own Huawei `libl2hcV2.so` encoder (shipped with
+  the APK) and sends packets through the stack's normal enqueue path — no offload and no separate
+  direct channel. PCM still passes through the Dolby Spatializer before encoding.
+- **Bitrate steps.** A new "L2HC playback quality" setting in developer options, with the same
+  wording as LDAC's:
+
+| Setting | Bitrate | Relative to the earbud's declared capability |
+|---|---|---|
+| Adaptive bitrate | 640 → 320 → 192 kbps | starts at the overclocked step, steps down on ACL congestion and recovers after a long clean run |
+| Prefer audio quality | 640 kbps | **overclocked** |
+| Balanced | 320 kbps | highest step within the declared capability |
+| Prefer connection | 192 kbps | within the declared capability |
+
+- **The 640 kbps limitation.** The earbud's SET_CONFIGURATION declares only a `0x0160` bitrate mask
+  (320/192/144 kbps) and never declares 640 kbps. 640 is an **overclocked** step verified stable on
+  this earbud over continuous playback; it is not guaranteed to work on other earbuds. Values beyond
+  what the earbud declares, such as 96 kHz or 640 kbps, made it ABORT after roughly 32 frames in
+  early implementations. For a conservative setup, choose 320 kbps or the adaptive step.
+
 ### Spatial audio and head tracking
 
 - **Rendering.** Before encoding, the PCM goes through the phone's Dolby Spatializer, used through
@@ -53,7 +84,8 @@ Tested with Galaxy Buds4 Pro and AirPods Pro 3.
 
 ### Android Settings
 
-- Developer options list SSC and AAC-ELD as Bluetooth codecs, with an SSC playback quality setting.
+- Developer options list SSC, AAC-ELD and L2HC as Bluetooth codecs, with playback quality settings
+  for both SSC and L2HC.
 - The device details page labels the codec in use.
 
 ## Supported devices
@@ -71,7 +103,9 @@ updates do not need new offsets.
 
 ## Requirements
 
-- Nothing beyond this repository: the SSC and AAC-ELD encoders are both built from source.
+- Nothing beyond this repository: the SSC and AAC-ELD encoders are both built from source. The L2HC
+  encoder is Huawei's `libl2hcV2.so`, provided in this repository under
+  `app/src/main/jniLibs/arm64-v8a/`.
 - Android SDK platform 37, NDK `30.0.16138531`, CMake 4.1.2.
 
 ## Build and install
@@ -127,7 +161,10 @@ codec-ssc/                SSC with Galaxy Buds: codec plugin, encoder pipeline, 
                           Settings quality bridges, Buds pose tap
 codec-aeld/               AAC-ELD for AirPods: codec plugin, FDK encoder, AU/RTP packetizer, AACP
                           motion session, AirPods settings page
+codec-l2hc/               L2HC 2.0 for Huawei earbuds: codec plugin, Huawei vendor encoder binding,
+                          48/96 kHz negotiation, bitrate ladder and adaptation, Settings quality bridge
 app/                      LSPosed entry and the native library linking the core and the codecs
+                          (including the bundled libl2hcV2.so)
 scripts/host-tests.sh     native host tests of all modules (src/test/cpp)
 hidden-api/               compile-only stubs of hidden framework APIs (not packaged)
 tools/                    probes (Dolby HAL client, FDK AAC-ELD encoder, SSC reference/trace,
