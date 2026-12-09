@@ -2,10 +2,6 @@
 
 [中文](README_CN.md) | [English](README.md)
 
-> This project is forked from [@wxxsfxyzm's CodecInjector](https://github.com/wxxsfxyzm/CodecInjector) and developed further on top of it, adding support for L2HC 2.0.
->
-> **Note: this project makes heavy use of AI-assisted development, and the AI model I used is less capable than the original author's. If you have no need for L2HC, please prefer the [upstream project](https://github.com/wxxsfxyzm/CodecInjector).**
-
 An LSPosed module for Xiaomi phones running HyperOS 4 that injects vendor Bluetooth codecs into the
 system Bluetooth stack as software encoders, with spatial audio rendered by the phone's own Dolby
 Spatializer and head tracking driven by the earbuds:

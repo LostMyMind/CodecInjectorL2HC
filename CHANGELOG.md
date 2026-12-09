@@ -2,7 +2,7 @@
 
 ## 1.0.5-l2hc (2026-12-09)
 
-Fork of CodecInjector adding Huawei L2HC 2.0 for the FreeClip 2.
+Huawei L2HC 2.0 support for the FreeClip 2.
 
 - **L2HC 2.0 codec injection.** Registered as vendor codec index 16, codec ID
   `0x0000004c37027dff` (vendor `0x027d`, codec `0x4c37`), 24-bit, 48/96 kHz. The sample rate follows

@@ -2,10 +2,6 @@
 
 [中文](README_CN.md) | [English](README.md)
 
-> 本项目 Fork 自 [@wxxsfxyzm 的 CodecInjector](https://github.com/wxxsfxyzm/CodecInjector) 仓库，并在其基础上二次开发，新增了对 L2HC 2.0 的支持。
->
-> **请注意：本项目大量使用 AI 辅助开发，而我使用的 AI 模型能力不如原作者。因此，如果没有 L2HC 的使用需求，建议优先使用[上游原项目](https://github.com/wxxsfxyzm/CodecInjector)。**
-
 一个面向运行 HyperOS 4 的小米手机的 LSPosed 模块，把厂商蓝牙编解码器作为软件编码器注入系统蓝牙协议栈，空间音频由手机自带的 Dolby Spatializer 渲染，头部追踪由耳机驱动：
 
 | 耳机 | 编解码器 | 空间音频 | 头部追踪 |
