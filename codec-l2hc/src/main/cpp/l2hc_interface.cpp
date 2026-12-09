@@ -28,25 +28,35 @@ constexpr uint32_t kBits = 24;
 constexpr uint32_t kBytesPerSample = kBits / 8;
 constexpr uint32_t kIntervalMs = 10;
 
-// Bit rates in kbps. The earbud's L2HC V2 SEP (0x4C37) advertises bitrate
-// mask 0x058 = 320|192|144 kbps -- it does NOT list 640/960. The legacy port
-// ran this same earbud at 320 kbps and streamed stably; feeding it 640 (the
-// previous default) made it ABORT with ErrorCode:1 after ~32 frames. Keep
-// every mode inside the peer-declared set. The on-wire SET_CONFIGURATION still
-// carries Huawei's broad 0x0F70 mask (what the working session used); what
-// matters is that the *actual* encoder rate stays within the peer's 0x058.
-// Developer modes keep 0=adaptive / 1=high / 2=mid / 3=low semantics.
-constexpr uint32_t kDefaultBitrate = 320;
-constexpr uint32_t kBitrateHigh = 320;
-constexpr uint32_t kBitrateMedium = 192;
-constexpr uint32_t kBitrateLow = 144;
+// Bit rates in kbps. Ladder high -> low, mirroring the vendor reference port
+// that ran THIS earbud (0x4C37, peer bitrate mask 0x058) at 640 kbps stable for
+// ~12 min with zero tx failures. The old "640 ABORTs after 32 frames" note was
+// from before the framing/96k fixes; the 0x0160 on-wire CIE is a *capability*
+// declaration, not a lock on the actual rate, so the encoder rate can move
+// inside the ladder without renegotiating AVDTP.
+// Developer modes: 0 = adaptive (walk the ladder down on ACL congestion,
+// recover after a long clean window), 1/2/3 = fixed high/medium/low.
+constexpr uint32_t kBitrateHigh = 640;
+constexpr uint32_t kBitrateMedium = 320;
+constexpr uint32_t kBitrateLow = 192;
+constexpr uint32_t kLadder[] = {kBitrateHigh, kBitrateMedium, kBitrateLow};
+constexpr uint32_t kLadderSize = sizeof(kLadder) / sizeof(kLadder[0]);
+
+// Adaptive (mode 0) tuning. The source writes one 10 ms frame per slot; a
+// failed AVDT_WriteReq means the ACL write path is congested. Step down quickly
+// on sustained failures, recover one rung only after a long clean stretch.
+constexpr uint32_t kAbrEvalMs = 1000;      // evaluate the failure delta once a second
+constexpr uint32_t kAbrDownFails = 3;      // >=3 failed writes in a window => step down
+constexpr uint32_t kAbrUpTicks = 30;       // 30 s with zero failures before a step up
+constexpr uint64_t kAbrCooldownUs = 60ULL * 1000 * 1000;  // 60 s after a down step
 
 uint32_t bitrate_for_mode(uint32_t mode) {
     switch (mode) {
         case 1: return kBitrateHigh;
         case 2: return kBitrateMedium;
         case 3: return kBitrateLow;
-        default: return kDefaultBitrate;
+        case 0:
+        default: return kLadder[0];  // adaptive starts at the top rung
     }
 }
 
@@ -69,6 +79,14 @@ uint64_t pacing_clock;      // monotonic send clock, independent of stack tick j
 uint32_t catchup_frames;    // diagnostic: frames emitted in catch-up ticks
 bool faulted;
 uint32_t quality_mode = 0;  // atomic: written from the control thread
+// Adaptive bitrate state (mode 0 only). active_bitrate is what the encoder is
+// actually running at and what current_bitrate_bps() reports.
+uint32_t active_bitrate = kBitrateHigh;  // atomic
+uint32_t ladder_index = 0;              // index into kLadder
+uint32_t abr_last_fail;                 // enqueue_fail() snapshot at last evaluation
+uint64_t abr_last_eval;                 // monotonic time of last evaluation
+uint32_t abr_clean_ticks;               // consecutive 1 s windows with no write failure
+uint64_t abr_last_down;                 // time of the last downward step
 
 uint64_t now_us() {
     timespec ts;
@@ -112,7 +130,59 @@ void reset() {
     pacing_clock = 0;
     catchup_frames = 0;
     faulted = false;
+    abr_last_eval = 0;
+    abr_last_fail = 0;
+    abr_clean_ticks = 0;
+    abr_last_down = 0;
     packets.reset();
+}
+
+// Applies a bitrate to the live encoder. Called from init(), from the ABR
+// tick, and from set_quality_mode(). Safe at any frame boundary: only the
+// compressed frame length changes; PCM block size and MTU stay fixed.
+void apply_bitrate(uint32_t kbps) {
+    // When set_quality_mode() runs before Bluetooth opens the vendor encoder,
+    // accept the value as the desired rate so init() can configure it later.
+    bool ok = vendor_ready()
+            ? vendor_configure(sample_rate, kBits, kChannels, frame_samples,
+                               static_cast<int>(kbps))
+            : true;
+    if (ok) __atomic_store_n(&active_bitrate, kbps, __ATOMIC_RELAXED);
+    info("l2hc_bitrate", static_cast<int>(kbps), static_cast<int>(ladder_index));
+}
+
+// Adaptive mode (0): walk down the ladder when the ACL write path congests,
+// recover one rung only after a long clean stretch. Fixed modes are untouched.
+void abr_evaluate(uint64_t now) {
+    const uint32_t mode = __atomic_load_n(&quality_mode, __ATOMIC_RELAXED);
+    if (mode != 0) return;
+    if (abr_last_eval == 0) {
+        abr_last_eval = now;
+        abr_last_fail = packets.enqueue_fail();
+        return;
+    }
+    if (now - abr_last_eval < kAbrEvalMs * 1000) return;
+    const uint32_t fails = packets.enqueue_fail();
+    const uint32_t delta = fails >= abr_last_fail ? fails - abr_last_fail : 0;
+    abr_last_eval = now;
+    abr_last_fail = fails;
+    if (delta >= kAbrDownFails) {
+        abr_clean_ticks = 0;
+        if (ladder_index + 1 < kLadderSize) {
+            ++ladder_index;
+            abr_last_down = now;
+            apply_bitrate(kLadder[ladder_index]);
+        }
+    } else if (delta == 0) {
+        if (++abr_clean_ticks >= kAbrUpTicks &&
+            (now - abr_last_down) >= kAbrCooldownUs && ladder_index > 0) {
+            --ladder_index;
+            abr_clean_ticks = 0;
+            apply_bitrate(kLadder[ladder_index]);
+        }
+    } else {
+        abr_clean_ticks = 0;  // a few failures: hold, neither up nor down
+    }
 }
 
 void cleanup() {
@@ -157,6 +227,10 @@ void init(const port::PeerParams* peer, void* codec, Read read, Enqueue write) {
     enqueue = write;
     packets = Packetizer(mtu, allocate, write);
     port::note_encoder_rate(sample_rate);
+    // Start each session at the mode's base rate; adaptive walks down from the
+    // top rung, fixed modes stay put.
+    ladder_index = 0;
+    __atomic_store_n(&active_bitrate, bitrate, __ATOMIC_RELAXED);
     reset();
     info("l2hc_encoder_init", static_cast<int>(sample_rate), static_cast<int>(frame_samples));
 }
@@ -248,6 +322,8 @@ void send_frames(uint64_t /*timestamp_us*/) {
         // skipping ticks and catch-up is doing its job.
         if ((raw_read_logs & 0x3ff) == 0)
             info("pacing", static_cast<int>(emitted), static_cast<int>(catchup_frames));
+        // Adaptive bitrate only reacts while audio is actually flowing.
+        abr_evaluate(now);
     }
 }
 
@@ -261,12 +337,20 @@ const port::EncoderInterface kInterface{
 }  // namespace
 
 void set_quality_mode(uint32_t mode) {
-    __atomic_store_n(&quality_mode, mode <= 3 ? mode : 0U, __ATOMIC_RELAXED);
+    const uint32_t safe = mode <= 3 ? mode : 0U;
+    __atomic_store_n(&quality_mode, safe, __ATOMIC_RELAXED);
+    // A developer-options change should be audible without a reconnect when a
+    // stream is already live. Reset the adaptive state and apply the new base
+    // rate immediately; init() re-applies it on the next session as well.
+    ladder_index = 0;
+    abr_clean_ticks = 0;
+    abr_last_down = 0;
+    abr_last_eval = 0;
+    if (vendor_ready()) apply_bitrate(bitrate_for_mode(safe));
 }
 
 int32_t current_bitrate_bps() {
-    return static_cast<int32_t>(bitrate_for_mode(__atomic_load_n(&quality_mode, __ATOMIC_RELAXED)) *
-                                1000);
+    return static_cast<int32_t>(__atomic_load_n(&active_bitrate, __ATOMIC_RELAXED)) * 1000;
 }
 
 const port::EncoderInterface* bind(const port::StackApi& stack) {

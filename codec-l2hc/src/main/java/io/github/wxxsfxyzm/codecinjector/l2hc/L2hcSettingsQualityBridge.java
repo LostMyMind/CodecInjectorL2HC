@@ -169,15 +169,15 @@ final class L2hcSettingsQualityBridge {
     }
 
     private static CharSequence[] entries() {
-        // Keep labels in sync with l2hc_interface.cpp::bitrate_for_mode(). The earbud's L2HC V2
-        // SEP declares a 0x058 bitrate mask (320|192|144 kbps): it never offered 960/640, so the
-        // old labels advertised bitrates the encoder can no longer produce. Mode 0 is adaptive
-        // (currently resolves to 320 kbps inside the peer-declared set); 1/2/3 are 320/192/144.
+        // Keep labels in sync with l2hc_interface.cpp::bitrate_for_mode(). Wording follows the
+        // stock LDAC playback-quality entry (自适应比特率 / 偏重音频质量 / 兼顾 / 偏重连接).
+        // Ladder is 640/320/192 kbps; mode 0 is a real adaptive bitrate that starts at the top
+        // rung and steps down on ACL congestion, recovering after a long clean stretch.
         return new CharSequence[] {
-                "尽可能提供更佳音质（自适应，最高 320kbps）",
-                "偏重音频质量（320kbps）",
-                "兼顾音频和连接质量（192kbps）",
-                "偏重连接质量（144kbps）",
+                "尽可能提供更佳音质（自适应比特率）",
+                "偏重音频质量（640kbps）",
+                "兼顾音频和连接质量（320kbps）",
+                "偏重连接质量（192kbps）",
         };
     }
 
