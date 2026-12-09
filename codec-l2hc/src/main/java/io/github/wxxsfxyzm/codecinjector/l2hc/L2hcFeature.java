@@ -31,6 +31,8 @@ public final class L2hcFeature implements CodecFeature {
     static final CodecInfo CODEC = new CodecInfo(16, 0x0000004c37027dffL, "L2HC");
     private static final String TAG = "CodecInjector";
     private static volatile int qualityMode;
+    // 蓝牙进程内共享的 Prefs：码率与采样率偏好都从它恢复，也由它写回。
+    private static volatile SharedPreferences prefs;
     // 原作者的 SSC/AELD feature 通过 Prefs 把各自的 per-codec 控制持久化在
     // device-protected 存储里，这样蓝牙进程重启不会丢掉用户选择。L2HC 的
     // 码率档位以前只在内存里，每次 registerQuality() 都回退到 0，
@@ -108,9 +110,31 @@ public final class L2hcFeature implements CodecFeature {
                     final Long prev = lastSelect.get(addr);
                     if (prev != null && now - prev < 1500L) return;
                     lastSelect.put(addr, now);
+                    final BluetoothCodecStatus live = status;
                     host.handler.post(() -> {
                         try {
-                            host.selectCodec(device, CODEC.index);
+                            SharedPreferences currentPrefs = prefs;
+                            if (currentPrefs != null && currentPrefs.getBoolean(PREF_RATE_96K, false)) {
+                                // 持久化偏好是 96 kHz 时显式写入 kUser。否则栈会把
+                                // selectable 的 48|96 掩码当成“无请求”，回落 48 kHz。
+                                BluetoothCodecConfig selected = null;
+                                for (BluetoothCodecConfig candidate : live.getCodecsSelectableCapabilities()) {
+                                    if (CODEC.matches(candidate)) {
+                                        selected = candidate;
+                                        break;
+                                    }
+                                }
+                                if (selected == null) throw new IllegalStateException("codec_not_selectable");
+                                host.setCodecConfigPreference(device, new BluetoothCodecConfig.Builder()
+                                        .setExtendedCodecType(selected.getExtendedCodecType())
+                                        .setCodecPriority(BluetoothCodecConfig.CODEC_PRIORITY_HIGHEST)
+                                        .setSampleRate(BluetoothCodecConfig.SAMPLE_RATE_96000)
+                                        .setBitsPerSample(selected.getBitsPerSample())
+                                        .setChannelMode(selected.getChannelMode())
+                                        .build());
+                            } else {
+                                host.selectCodec(device, CODEC.index);
+                            }
                             log("stage=l2hc_auto_select addr=" + addr
                                     + " index=" + CODEC.index + " reason=" + reason);
                         } catch (Throwable error) {
@@ -180,24 +204,63 @@ public final class L2hcFeature implements CodecFeature {
                 options.toBundle());
     }
 
+    /**
+     * 采样率偏好：系统开发者选项的下拉是主控制；我们把实际协商出的
+     * L2HC 采样率写回 Prefs，蓝牙进程重启或耳机重连后用它做兜底。
+     */
+    private static void setRatePreference(boolean rate96) {
+        L2hcNative.nativeSetRate96k(rate96);
+        SharedPreferences current = prefs;
+        if (current != null) current.edit().putBoolean(PREF_RATE_96K, rate96).apply();
+        log("stage=l2hc_rate applied_96k=" + rate96 + " persisted=" + (current != null));
+    }
+
     private static void registerQuality(BluetoothHost host) {
         // Echo1 audio-SDP 握手默认开启：没有它耳机永远不会提供 L2HC，
         // 协商就回落到 AAC。
         L2hcNative.nativeSetEchoEnabled(true);
         // 原作者风格的持久化（与 SSC UHQ、AELD 用同样的 Prefs/device-protected
         // 存储）：恢复上次选中的码率档位，而不是每次蓝牙重启都强制为 0。
-        SharedPreferences prefs = io.github.wxxsfxyzm.codecinjector.core.Prefs.open(
+        prefs = io.github.wxxsfxyzm.codecinjector.core.Prefs.open(
                 host.context.createDeviceProtectedStorageContext(), PREFS_NAME, PREFS_FORMER);
-        int saved = prefs.getInt(PREF_QUALITY, 0);
+        final SharedPreferences restored = prefs;
+        int saved = restored.getInt(PREF_QUALITY, 0);
         qualityMode = saved >= 0 && saved <= 3 ? saved : 0;
         L2hcNative.nativeSetQualityMode(qualityMode);
         log("stage=l2hc_quality restored=" + qualityMode);
         // 兜底采样率偏好（默认 48 kHz）。系统下拉的每连接请求在 native 层
-        // 优先，所以本值只在框架
-        // 没有显式请求速率时生效。
-        boolean rate96 = prefs.getBoolean(PREF_RATE_96K, false);
+        // 优先，所以本值只在框架没有显式请求速率时生效。
+        boolean rate96 = restored.getBoolean(PREF_RATE_96K, false);
         L2hcNative.nativeSetRate96k(rate96);
         log("stage=l2hc_rate restored_96k=" + rate96);
+
+        // 系统下拉本身不会为动态注入的 L2HC 跨连接保存选择：栈在重连时把
+        // selectable 的 48|96 掩码写回 kUser，native 只能回落到默认值。
+        // 这里观察真正协商出来的 L2HC 采样率，把用户最后一次选择落到 Prefs。
+        // 延迟 1 秒重读：协商途中可能出现瞬时 48k，不能把它当成用户选择。
+        final Runnable[] rateTask = new Runnable[1];
+        rateTask[0] = () -> {
+            try {
+                BluetoothDevice device = host.activeDevice();
+                if (device == null) return;
+                BluetoothCodecStatus status = host.codecStatus(device);
+                BluetoothCodecConfig current = status == null ? null : status.getCodecConfig();
+                if (current == null || !CODEC.matches(current)) return;
+                int rate = current.getSampleRate();
+                boolean chosen96 = (rate & BluetoothCodecConfig.SAMPLE_RATE_96000) != 0
+                        && (rate & BluetoothCodecConfig.SAMPLE_RATE_48000) == 0;
+                if (chosen96 != restored.getBoolean(PREF_RATE_96K, false)) setRatePreference(chosen96);
+            } catch (Throwable error) {
+                log("stage=l2hc_rate persist_error=" + error);
+            }
+        };
+        host.addCodecListener((device, status) -> {
+            BluetoothCodecConfig current = status == null ? null : status.getCodecConfig();
+            if (current == null || !CODEC.matches(current)) return;
+            if (rateTask[0] != null) host.handler.removeCallbacks(rateTask[0]);
+            host.handler.postDelayed(rateTask[0], 1000);
+        });
+
         IntentFilter filter = new IntentFilter();
         filter.addAction(L2hcSettingsQualityBridge.ACTION_SET);
         filter.addAction(L2hcSettingsQualityBridge.ACTION_QUERY);

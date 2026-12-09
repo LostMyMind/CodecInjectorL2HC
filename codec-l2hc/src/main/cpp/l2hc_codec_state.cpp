@@ -10,6 +10,7 @@
 
 #include "codec_object.h"
 #include "l2hc_codec_info.h"
+#include "port_api.h"
 
 namespace l2hc {
 using namespace port::codec_object;
@@ -59,6 +60,8 @@ uint8_t select_codec(void* object, const uint8_t* peer, bool is_capability,
     //
     // and the L2HC stream renegotiate together, with no manual reconnect.
     const bool prefer96 = prefer_96k_for(object);
+    // a=栈写入 kUser+8 的请求（0=无、2=48k、8=96k、10=48|96 掩码），b=最终选择。
+    port::info("l2hc_rate_select", static_cast<int>(get_u32(object, kUser + 8)), prefer96);
     if (!make_config(peer, config, prefer96)) return is_capability ? kUnsupported : kBadCodec;
 
     Info chosen;
