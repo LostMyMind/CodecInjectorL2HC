@@ -215,5 +215,6 @@ the covered work.
 ## Disclaimer
 
 This is an independent project for interoperability. It is not affiliated with, endorsed by or
-supported by Samsung, Apple, Xiaomi, Dolby or Google. Samsung, Galaxy Buds, Apple, AirPods, Xiaomi,
-HyperOS, Dolby and Android are trademarks of their respective owners. Use it at your own risk.
+supported by Samsung, Apple, Huawei, Xiaomi, Dolby or Google. Samsung, Galaxy Buds, Apple, AirPods,
+Huawei, FreeClip, L2HC, Xiaomi, HyperOS, Dolby and Android are trademarks of their respective owners.
+Use it at your own risk.

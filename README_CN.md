@@ -143,4 +143,4 @@ Copyright (C) 2026 wxxsfxyzm
 
 ## 免责声明
 
-这是一个用于互操作的独立项目。它不隶属于三星、苹果、小米、Dolby 或 Google，也未获得这些公司的背书或支持。Samsung、Galaxy Buds、Apple、AirPods、Xiaomi、HyperOS、Dolby 和 Android 均为各自所有者的商标。使用风险自负。
+这是一个用于互操作的独立项目。它不隶属于三星、苹果、华为、小米、Dolby 或 Google，也未获得这些公司的背书或支持。Samsung、Galaxy Buds、Apple、AirPods、Huawei、FreeClip、L2HC、Xiaomi、HyperOS、Dolby 和 Android 均为各自所有者的商标。使用风险自负。
