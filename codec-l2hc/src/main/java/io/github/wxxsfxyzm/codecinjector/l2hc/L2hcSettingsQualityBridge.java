@@ -26,6 +26,7 @@ final class L2hcSettingsQualityBridge {
     static final String EXTRA_MODE = "mode";
     private static final String TAG = "CodecInjectorSettings";
     private static final String KEY = "bluetooth_a2dp_l2hc_bitrate_mode";
+    private static final String SSC_KEY = "bluetooth_a2dp_ssc_bitrate_mode";
     private static final String LDAC_KEY = "bluetooth_select_a2dp_ldac_playback_quality";
     private static final String CATEGORY_KEY = "debug_networking_category";
     private static final String CODEC_CONTROLLER =
@@ -72,6 +73,9 @@ final class L2hcSettingsQualityBridge {
     }
 
     private static void schedule(Object screen, ClassLoader loader, int attempt) {
+        // The SSC quality bridge installs first (SscFeature precedes L2hcFeature in the feature
+        // list) and uses postDelayed(0). Delay our first attempt by one loop turn so SSC has
+        // already found its anchor and computed its order; we then read that order below.
         new Handler(Looper.getMainLooper()).postDelayed(() -> {
             try {
                 ensure(screen, loader);
@@ -79,7 +83,7 @@ final class L2hcSettingsQualityBridge {
                 if (attempt < 5) schedule(screen, loader, attempt + 1);
                 else Log.e(TAG, "stage=l2hc_settings_quality event=insert_failed error=" + error);
             }
-        }, attempt == 0 ? 0 : 50);
+        }, 50);
     }
 
     private static void ensure(Object screen, ClassLoader loader) throws ReflectiveOperationException {
@@ -87,22 +91,27 @@ final class L2hcSettingsQualityBridge {
         Object existing = find.invoke(screen, KEY);
         Context context = (Context) screen.getClass().getMethod("getContext").invoke(screen);
         registerReceiver(context);
+
+        // The author's SSC bridge renumbers the whole category with setOrder(i*2) and places
+        // itself at ldacIndex*2+1. Copying that here made two bridges fight over the same order
+        // space: whoever ran last overwrote the other's order and pushed L2HC to the top.
+        // Instead, anchor to the SSC preference's already-computed order and sit right after it.
+        // We never touch a sibling's order. SSC is inserted first (see schedule's delay).
+        Object ssc = find.invoke(screen, SSC_KEY);
+        Object ldac = find.invoke(screen, LDAC_KEY);
+        Object group = find.invoke(screen, CATEGORY_KEY);
+        if (ldac == null || group == null) throw new IllegalStateException("anchor_missing");
+        // Prefer SSC's order as the anchor; fall back to LDAC if SSC is not attached yet.
+        Object anchor = ssc != null ? ssc : ldac;
+        int order = ((Number) anchor.getClass().getMethod("getOrder").invoke(anchor)).intValue() + 1;
+
         if (existing != null) {
+            // An older build may have left us at the top with a stale order. Re-anchor every
+            // time the screen is rebuilt so the position self-heals after an OTA install.
+            existing.getClass().getMethod("setOrder", int.class).invoke(existing, order);
             bind(existing, loader);
             return;
         }
-        Object ldac = find.invoke(screen, LDAC_KEY);
-        Object group = find.invoke(screen, CATEGORY_KEY);
-        if (ldac == null || group == null) throw new IllegalStateException("ldac_or_category_missing");
-        int count = ((Number) group.getClass().getMethod("getPreferenceCount").invoke(group)).intValue();
-        Method get = group.getClass().getMethod("getPreference", int.class);
-        int ldacIndex = -1;
-        for (int i = 0; i < count; i++) {
-            Object sibling = get.invoke(group, i);
-            if (sibling == ldac) ldacIndex = i;
-            sibling.getClass().getMethod("setOrder", int.class).invoke(sibling, i * 2);
-        }
-        if (ldacIndex < 0) throw new IllegalStateException("ldac_not_attached");
         Class<?> dropdown = Class.forName(DROPDOWN, false, loader);
         Object created = dropdown.getConstructor(Context.class).newInstance(context);
         Class<?> c = created.getClass();
@@ -113,9 +122,9 @@ final class L2hcSettingsQualityBridge {
                 .invoke(created, (Object) new CharSequence[] {"0", "1", "2", "3"});
         Class<?> preferenceClass = Class.forName("androidx.preference.Preference", false, loader);
         group.getClass().getMethod("addPreference", preferenceClass).invoke(group, created);
-        c.getMethod("setOrder", int.class).invoke(created, ldacIndex * 2 + 1);
+        c.getMethod("setOrder", int.class).invoke(created, order);
         bind(created, loader);
-        Log.w(TAG, "stage=l2hc_settings_quality event=inserted class=" + dropdown.getName());
+        Log.w(TAG, "stage=l2hc_settings_quality event=inserted order=" + order);
     }
 
     private static void bind(Object target, ClassLoader loader) throws ReflectiveOperationException {
