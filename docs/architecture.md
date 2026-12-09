@@ -5,12 +5,11 @@
         │ read callback
         ▼
  Bluetooth process ── libcodecinjector.so ─────────────────────────────────────────┐
- │  SSC encoder interface (ssc_interface)                                          │
- │    Source/Frame: 864 samples per channel → Q8.23                                │
- │    DolbyHalStage ──FMQ──► audio HAL process: Dolby Spatializer (BINAURAL, A2DP) │
- │    open SSC encoder (libopus CELT, SSC format) at BitrateLadder bitrate         │
- │    Packetizer → stock enqueue → AVDTP                                           │
- │  Java (PortRuntime + SscFeature): codec types, UHQ per device, quality, pose   │
+│  Codec interfaces: ssc_interface / aeld_interface / l2hc_interface              │
+│    DolbyHalStage ──FMQ──► audio HAL process: Dolby Spatializer (BINAURAL, A2DP) │
+│    open SSC (libopus CELT) / L2HC (Huawei libl2hcV2.so) / AAC-ELD (stack FDK)   │
+│    Packetizer → stock enqueue (bta_av_data_path → AVDT_WriteReqOpt) → AVDTP    │
+│  Java (PortRuntime + SscFeature / L2hcFeature): codecs, quality, UHQ, pose    │
  └─────────────────────────────────────────────────────────────────────────────────┘
         ▲ yaw (Binder, oneway)                ▲ broadcasts (sender-checked)
  Galaxy Buds manager process                  Settings process
@@ -23,9 +22,10 @@
 ## Bluetooth stack (native)
 
 The project is split into `:core` (stack hooks, codec plugin registry, Dolby stage, Java runtime),
-`:codec-ssc` (SSC and Galaxy Buds) and `:codec-aeld` (AAC-ELD for AirPods); `:app` links them into
-one LSPosed module. Each codec is a `port::CodecPlugin` (`core/src/main/cpp/codec_plugin.h`): its
-index, codec ID, codec table, capability, matching and encoder; the app lists them in `codecs.cpp`.
+`:codec-ssc` (SSC and Galaxy Buds), `:codec-aeld` (AAC-ELD for AirPods) and `:codec-l2hc`
+(L2HC for Huawei earbuds); `:app` links them into one LSPosed module. Each codec is a
+`port::CodecPlugin` (`core/src/main/cpp/codec_plugin.h`): its index, codec ID, codec table,
+capability, matching and encoder; the app lists them in `codecs.cpp`.
 
 `core/src/main/cpp/stack.cpp` is loaded by LSPosed in `com.android.bluetooth`. When `libbluetooth_jni.so` is
 loaded, it resolves the following symbols. It searches the dynamic and static symbol tables, then
@@ -33,7 +33,7 @@ the xz-compressed `.gnu_debugdata` section (`elf_symbols.cpp`, using xz-embedded
 
 | Symbol | Purpose |
 |---|---|
-| `A2dpCodecs::init`, `A2dpCodecs::isSupportedCodec`, `provider::supports_codec` | register the plugin codecs (SSC 18, AAC-ELD 17) and keep them on the software path |
+| `A2dpCodecs::init`, `A2dpCodecs::isSupportedCodec`, `provider::supports_codec` | register the plugin codecs (SSC 18, AAC-ELD 17, L2HC 16) and keep them on the software path |
 | `A2dpCodecConfigExt::A2dpCodecConfigExt`, `A2dpCodecConfig` C2/D2, `operator delete(void*, size_t)` | construct the SSC codec object |
 | `A2DP_VendorSourceCodecIndex`, `A2DP_IsVendorSourceCodecValid`, `A2DP_VendorInitCodecConfig`, `A2DP_VendorGetEncoderInterface`, `A2DP_BuildCodecHeader`, `A2DP_GetPacketTimestamp` | vendor codec dispatch (`vendor_dispatch`, routed to the plugin whose codec information matches) |
 | `osi_malloc` | packet buffers |
@@ -142,6 +142,10 @@ process. It opens it as stereo float at the session rate, with 864 frames.
 - **`SettingsQualityBridge`:** a "SSC playback quality" drop-down after LDAC playback quality. It
   uses broadcasts `SSC_QUALITY_SET` / `SSC_QUALITY_QUERY` → `SSC_QUALITY_STATE` and never
   renegotiates the codec.
+- **`L2hcSettingsQualityBridge`:** a "Bluetooth audio L2HC codec: playback quality" drop-down in the
+  same networking category, anchored just after the SSC item (its order is `sscOrder + 1` rather than
+  a global re-order, since both bridges share the category). It uses `L2HC_QUALITY_SET` /
+  `L2HC_QUALITY_QUERY` → `L2HC_QUALITY_STATE` and is enabled only while L2HC is the selected codec.
 
 ## Cross-process messages
 
@@ -152,6 +156,8 @@ process. It opens it as stereo float at the session rate, with 864 frames.
 | `REQUEST_POSE_SINK` / `POSE_SINK` (Binder `sink`) | Buds manager ↔ Bluetooth | caller UID on each transaction |
 | `SSC_QUALITY_SET` / `SSC_QUALITY_QUERY` (`mode`) | Settings → Bluetooth | sender package |
 | `SSC_QUALITY_STATE` (`mode`) | Bluetooth → Settings | sender package |
+| `L2HC_QUALITY_SET` / `L2HC_QUALITY_QUERY` (`mode`) | Settings → Bluetooth | sender package |
+| `L2HC_QUALITY_STATE` (`mode`) | Bluetooth → Settings | sender package |
 | `SELECT_CODEC --ei index <n>`, `SPATIAL_ON`, `SPATIAL_OFF` | adb → Bluetooth | `android.permission.DUMP` |
 
 All actions are prefixed `io.github.wxxsfxyzm.codecinjector.action.`. Identity comes from
@@ -208,6 +214,56 @@ All actions are prefixed `io.github.wxxsfxyzm.codecinjector.action.`. Identity c
   found by name (`devmotion6`; service 16 on AirPods Pro 3), control session ownership only if the
   subscription gets no reports, then a 20 ms subscription. Sensor frames (opcode 0x17) and the
   replies to the setup are taken out of what HyperOS reads; its own features keep working.
+
+## L2HC 2.0 for Huawei earbuds (`codec-l2hc`)
+
+- **Index and identity.** Index 16, codec ID `0x0000004c37027dff`
+  (`0xff | vendor << 8 | codec << 24`, vendor `0x027d`, codec `0x4c37`), name "L2HC". This is a
+  first-class codec registered through the provider/plugin registry, alongside SSC 18 and AAC-ELD
+  17. Its codec table is marked with no offload extension, so the stack places it on the software
+  datapath and leaves LDAC and other offloaded codecs on the DSP — no runtime identity guessing.
+- **Codec information** (`l2hc_codec_info`). The vendor-specific CIE carries vendor `0x027d`, codec
+  `0x4c37`, 24-bit, a rate mask and a bitrate field (`0x0160`). On the wire it is wrapped in the
+  AVDTP framing `0c 00` + 12-byte CIE; a bare CIE makes the stack treat SET_CONFIGURATION as empty and
+  drop the link after about 32 packets. The rate mask selects a single rate: `0x10` for 48 kHz, a
+  single-bit 96 kHz mask for 96 kHz. The older combined mask (`0x14`, bitrate `0x0F70`) is never sent
+  — it advertises a combination the earbud never declared and caused an ABORT.
+- **Rate selection** (`l2hc_codec_state`). The same predicate `prefer_96k_for()` is used both when
+  writing the selected CIE (`select_codec`) and when building the on-wire SET_CONFIGURATION
+  (`make_config_adapter`), so the two can never disagree. It reads the framework's request from
+  `kUser + 8` on the codec object: an explicit 48 kHz (`0x02`) or 96 kHz (`0x08`) request wins; with
+  no request it falls back to the saved preference (`rate_96k`, default 48 kHz). The request
+  `0x0a` is a mask meaning "either", not an explicit choice, so it is not persisted as a user
+  decision. Changing the system "Bluetooth audio sample rate" dropdown therefore renegotiates the
+  stream; the rate and encoder session are rebuilt end/start, and the RTP clock follows the new
+  frame size (480 or 960 samples), with no manual reconnect.
+- **Encoder** (`l2hc_interface`, `l2hc_vendor`). The Huawei `libl2hcV2.so` encoder is shipped in the
+  APK and loaded at runtime from the module's own `nativeLibraryDir` (with the usual system paths as
+  fallbacks); no file is written to a system partition and no boot script is needed. The encoder is
+  obtained through the stack's generic `A2DP_GetEncoderInterface` dispatcher, which is hooked so
+  this codec gets the plugin encoder — hooking only the vendor entry point misses it and the stream
+  falls back to the speaker. Frames are 24-bit packed stereo, 480 samples at 48 kHz / 960 at 96 kHz.
+  Before encoding, PCM passes through the shared Dolby Spatializer.
+- **Adaptive bitrate** (`l2hc_interface`). `kLadder = {960, 640, 320, 192}` kbps; mode 0 is adaptive,
+  modes 1–4 are fixed 960/640/320/192. The stack's `enqueue_callback` skips a tick about every 13
+  frames, so the RTP clock is driven by a monotonic 10 ms slot accumulator (due capped at 4,
+  re-anchored every 100 ms) rather than by emitted frames; without it the stream runs about 6.8% slow
+  and the jitter buffer underruns every 4 s. In adaptive mode a `enqueue_fail` delta of 3 or more
+  within 1 s steps down the ladder; a clean 30 s plus a 60 s cooldown steps back up. Changing mode
+  applies the new bitrate to the live stream immediately.
+- **Packets** (`l2hc_packet`). Frames go through the stack's own `bta_av_data_path →
+  AVDT_WriteReqOpt` enqueue path; the module does not open its own channel. Because the stack skips
+  the vendor `build_header`, the plugin writes the RTP header itself. A fresh codec in the bta_av SCB
+  has no cached start handle, so START is retried with the live SCB (only while this codec's software
+  session is active), avoiding `ERR_BAD_STATE(3)`.
+- **Settings and state** (`L2hcFeature`, `L2hcSettingsQualityBridge`). L2HC is appended to the
+  developer-options codec list and labelled on the device page. A "Bluetooth audio L2HC codec:
+  playback quality" drop-down is inserted after SSC's quality item in the networking category; it
+  anchors its order to SSC rather than re-ordering the whole category (two bridges share it). The
+  quality mode (`quality_mode`) and the 96 kHz preference (`rate_96k`) are kept in device-protected
+  preferences (`codecinjector_l2hc`) so they survive Bluetooth restarts, with a one-time migration
+  of the old 640/320/192 mode values. On connect, the codec is selected at highest priority once it
+  appears in the selectable list; auto-selection is a no-op when the peer does not offer L2HC.
 
 ## Head tracking (`core`: `HeadYaw`, `HeadTracker`, `PoseLink`)
 

@@ -27,7 +27,11 @@ adb logcat -s CodecInjector CodecInjectorBuds CodecInjectorSettings
 | `stage=module event=symbol_missing` / `hook_failed` | a symbol was not found in this Bluetooth build |
 | `event=ssc_encoder_init a=<mtu> b=<48000\|96000>`, `event=dolby_started` | an SSC session started, and its rate |
 | `event=aeld_encoder_init a=<mtu> b=<payload capacity>`, `event=aeld_enqueue`, `event=aeld_fault` | an AAC-ELD session started, its first packets, a stopped stream |
+| `event=l2hc_vendor_config a=<rate> b=<bitrate>`, `event=l2hc_encoder_init a=<rate> b=<frame samples>` | an L2HC encoder session started, its rate/bitrate and frame size |
+| `event=l2hc_bitrate a=<bps>`, `event=l2hc_quality_mode a=<mode>`, `event=l2hc_rate_select a=<rate>` | L2HC active bitrate, selected quality mode and negotiated rate |
+| `event=generic_encoder`, `event=codec_bound`, `event=codec_init_begin/end` | the encoder hook and codec object were set up (shared by all plugins) |
 | `event=ssc_bitrate a=<bps>` | the encoder bitrate changed (adaptive level or fixed mode) |
+| `stage=l2hc_quality`/`stage=l2hc_rate` | quality and 96 kHz preference restored/persisted/applied in Java |
 | `event=uhq_preferred`, `event=quality_mode` | the per-connection UHQ preference and the bitrate mode |
 | `stage=dolby event=stats` | per 500 frames: `timeouts`, `write_full` and `bad` should be 0; `max_wait_us` stays well below a frame |
 | `CodecInjectorBuds stage=buds_settings event=installed / uhq_installed` | DexKit resolved the Buds manager's targets |
@@ -48,6 +52,35 @@ adb logcat -s CodecInjector CodecInjectorBuds CodecInjectorSettings
    profile (584/291/152 or 192/128/88 kbps). A fixed mode changes `ssc_bitrate` at once, without a
    reconnect. After reconnecting, the mode is adaptive again.
 5. **Stability.** Listen for clicks or dropouts in long playback, and check `stage=dolby event=stats`.
+
+## L2HC checklist (FreeClip 2)
+
+The native codec events above all share the `CodecInjector` tag; the Java quality/rate stages are
+under `CodecInjector` and `CodecInjectorSettings`. With the earbud connected, the log must show
+`event=codec_bound` and `event=l2hc_encoder_init`, and audio must come from the A2DP device, not the
+speaker. If the stream falls back to the speaker, the generic `A2DP_GetEncoderInterface` hook did not
+take effect.
+
+1. **48 kHz default.** Connect the FreeClip 2 and play. The device details page labels the codec
+   "L2HC". The log shows `event=l2hc_vendor_config a=48000 b=640` (bitrate depends on the selected
+   mode; 640 kbps is the adaptive starting step after the 960 kbps tier). Packets should be accepted
+   steadily — `enqueue_fail` stays at 0 and there is no ABORT/CLOSE.
+2. **Playback quality.** In developer options open "Bluetooth audio L2HC codec: playback quality".
+   The five entries are adaptive / 960 / 640 / 320 / 192 kbps. Picking a fixed step changes
+   `event=l2hc_bitrate` at once with no reconnect. Reconnect: the chosen step is restored from
+   device-protected preferences (`stage=l2hc_quality restored=`).
+3. **96 kHz.** In developer options set "Bluetooth audio sample rate" to 96 kHz. The stream
+   renegotiates: `event=l2hc_rate_select a=96000`, `event=l2hc_vendor_config a=96000 b=<bitrate>`,
+   `event=l2hc_encoder_init a=96000 b=960`. Playback continues with sound and spatial audio, no
+   ABORT/CLOSE, and no manual reconnect. Set it back to 48 kHz and confirm it returns to
+   `a=48000 b=480`.
+4. **Adaptive stability.** With mode 0, play for several minutes under normal conditions. The RTP
+   stream runs at about 100 frames/s; there should be no periodic dropout (the old ~4 s gap came
+   from an RTP clock that ran ~6.8% slow). `enqueue_fail` should stay flat; a step down under
+   congestion and a slow step back up after a clean run are expected.
+5. **Coexistence.** While L2HC plays, play through the Buds/AirPods on SSC/AAC-ELD to confirm the
+   software/hardware split: L2HC stays on the software datapath while LDAC-class codecs remain
+   offloaded. Switching codecs must not disturb the other codec's hooks.
 
 ## Dolby HAL smoke test
 

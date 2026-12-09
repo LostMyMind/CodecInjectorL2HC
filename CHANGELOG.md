@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.0.5-l2hc (2026-12-09)
+
+Fork of CodecInjector adding Huawei L2HC 2.0 for the FreeClip 2.
+
+- **L2HC 2.0 codec injection.** Registered as vendor codec index 16, codec ID
+  `0x0000004c37027dff` (vendor `0x027d`, codec `0x4c37`), 24-bit, 48/96 kHz. The sample rate follows
+  the system "Bluetooth audio sample rate" developer option and persists across connections;
+  switching it renegotiates and restarts the session automatically, with no reconnect.
+- **Native stack encoding path.** Reuses the stack's Huawei `libl2hcV2.so` encoder (bundled in the
+  APK) through the stack's own enqueue path — no offload, no direct channel. PCM passes through the
+  Dolby Spatializer before encoding. The `0C 00` AVDTP framing was added to SET_CONFIGURATION so the
+  stack recognises the codec.
+- **Bitrate steps.** A "L2HC playback quality" developer option with adaptive, 960, 640, 320 and
+  192 kbps steps; the adaptive ladder starts at 960 kbps, steps down on ACL congestion and recovers
+  after a long clean run. The choice persists per device.
+- **Settings integration.** L2HC is listed in developer options' codec list and device details page,
+  with its own playback quality setting aligned with SSC's.
+
 ## 1.0.5 (2026-11-26)
 
 **SSC no longer needs Samsung's encoder.** The module now carries its own open SSC encoder and
