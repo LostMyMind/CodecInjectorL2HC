@@ -28,7 +28,7 @@ import io.github.wxxsfxyzm.codecinjector.core.PortRuntime;
  */
 public final class L2hcFeature implements CodecFeature {
     // 16 是空闲的 UNKNOWN 源槽；5 是 LC3，19=LHDC V5，20=MIHC，21..29 是 sink。
-    static final CodecInfo CODEC = new CodecInfo(16, 0x0000004c37027dffL, "L2HC");
+    static final CodecInfo CODEC = new CodecInfo(16, 0x0000004c37027dffL, "L2HC V2");
     private static final String TAG = "CodecInjector";
     private static volatile int qualityMode;
     // 蓝牙进程内共享的 Prefs：码率与采样率偏好都从它恢复，也由它写回。
@@ -41,11 +41,19 @@ public final class L2hcFeature implements CodecFeature {
     private static final String PREFS_NAME = "codecinjector_l2hc";
     private static final String PREFS_FORMER = "l2hc_port";
     private static final String PREF_QUALITY = "quality_mode";
+    // 档位扩展到 0..4 后的一次性迁移标记。旧语义 1=640/2=320/3=192，
+    // 新语义 1=960/2=640/3=320/4=192；迁移把老值 +1，保住用户原来的固定 640。
+    private static final String PREF_QUALITY_MIGRATED = "quality_v2_migrated";
     // 框架没有显式请求速率时的兜底采样率。开发者选项的
     // 「蓝牙音频采样率」下拉才是主控制：栈把选择写进 codec 对象，native 读取
     // 它（仿照原作者的 SSC UHQ hook）。这里只决定默认值。
     // it (mirroring the author's SSC UHQ hook). This only decides the default.
     private static final String PREF_RATE_96K = "rate_96k";
+    // 采样率纠偏节流：per-device 冷却时间戳 + 每次连接的最大尝试次数。
+    // 耳机长时间断开后 ROM 常以默认 48k 建链（栈无显式请求），偏好却是 96k。
+    // 主动写 96k preference 触发重协商把它拉回来；节流避免顽固回落时反复重协商。
+    private static final Map<String, Long> rateCorrectAt = new ConcurrentHashMap<>();
+    private static final Map<String, Integer> rateCorrectTries = new ConcurrentHashMap<>();
 
     @Override public CodecInfo codec() {
         return CODEC;
@@ -157,7 +165,14 @@ public final class L2hcFeature implements CodecFeature {
         // (2) 冷启动兜底：CONNECTED 后 Echo1 需要几百毫秒才能让
         //     耳机上报 L2HC。轮询几次，确保迟到的能力一定被处理。
         host.addConnectionListener((device, state) -> {
-            if (device == null || state != BluetoothProfile.STATE_CONNECTED) return;
+            if (device == null) return;
+            if (state == BluetoothProfile.STATE_DISCONNECTED) {
+                // 新连接重新给采样率纠偏机会（每连接最多 3 次）。
+                rateCorrectTries.remove(device.getAddress());
+                rateCorrectAt.remove(device.getAddress());
+                return;
+            }
+            if (state != BluetoothProfile.STATE_CONNECTED) return;
             for (final int delay : new int[]{500, 1500, 3500}) {
                 host.handler.postDelayed(
                         () -> selector.trySelect(device, "conn+" + delay), delay);
@@ -192,7 +207,7 @@ public final class L2hcFeature implements CodecFeature {
 
     /** 在开发者选项里选中的码率档位；持久化以便进程重启后保留。 */
     private static void setQualityMode(Context context, int mode, SharedPreferences prefs) {
-        qualityMode = mode >= 0 && mode <= 3 ? mode : 0;
+        qualityMode = mode >= 0 && mode <= 4 ? mode : 0;
         L2hcNative.nativeSetQualityMode(qualityMode);
         if (prefs != null) prefs.edit().putInt(PREF_QUALITY, qualityMode).apply();
         log("stage=l2hc_quality applied=" + qualityMode + " persisted=" + (prefs != null));
@@ -215,6 +230,33 @@ public final class L2hcFeature implements CodecFeature {
         log("stage=l2hc_rate applied_96k=" + rate96 + " persisted=" + (current != null));
     }
 
+    /**
+     * 主动把当前 L2HC 连接重协商到 96 kHz：从 selectable 里找到 L2HC 配置，
+     * 以最高优先级写一个 96 kHz 的 preference，触发栈重协商（与 autoSelect
+     * 同款 API，不动 AVDTP 链路）。用于偏好是 96k、但耳机长期断开重连后 ROM
+     * 以默认 48k 建链的纠偏。返回是否真的发出了 preference。
+     */
+    private static boolean force96k(BluetoothHost host, BluetoothDevice device,
+                                    BluetoothCodecStatus status) {
+        if (status == null) return false;
+        try {
+            for (BluetoothCodecConfig candidate : status.getCodecsSelectableCapabilities()) {
+                if (!CODEC.matches(candidate)) continue;
+                host.setCodecConfigPreference(device, new BluetoothCodecConfig.Builder()
+                        .setExtendedCodecType(candidate.getExtendedCodecType())
+                        .setCodecPriority(BluetoothCodecConfig.CODEC_PRIORITY_HIGHEST)
+                        .setSampleRate(BluetoothCodecConfig.SAMPLE_RATE_96000)
+                        .setBitsPerSample(candidate.getBitsPerSample())
+                        .setChannelMode(candidate.getChannelMode())
+                        .build());
+                return true;
+            }
+        } catch (Throwable error) {
+            log("stage=l2hc_rate force96k_error=" + error);
+        }
+        return false;
+    }
+
     private static void registerQuality(BluetoothHost host) {
         // Echo1 audio-SDP 握手默认开启：没有它耳机永远不会提供 L2HC，
         // 协商就回落到 AAC。
@@ -225,7 +267,16 @@ public final class L2hcFeature implements CodecFeature {
                 host.context.createDeviceProtectedStorageContext(), PREFS_NAME, PREFS_FORMER);
         final SharedPreferences restored = prefs;
         int saved = restored.getInt(PREF_QUALITY, 0);
-        qualityMode = saved >= 0 && saved <= 3 ? saved : 0;
+        // 一次性迁移老档位：v1 语义 1=640/2=320/3=192 → v2 语义 1=960/2=640/3=320/4=192。
+        // 老值 1..3 整体 +1（0 自适应不变），保住用户原来选的固定 640 不被误读成 960。
+        if (!restored.getBoolean(PREF_QUALITY_MIGRATED, false)) {
+            int migrated = (saved >= 1 && saved <= 3) ? saved + 1 : saved;
+            restored.edit().putInt(PREF_QUALITY, migrated)
+                    .putBoolean(PREF_QUALITY_MIGRATED, true).apply();
+            log("stage=l2hc_quality migrated=" + saved + "->" + migrated);
+            saved = migrated;
+        }
+        qualityMode = saved >= 0 && saved <= 4 ? saved : 0;
         L2hcNative.nativeSetQualityMode(qualityMode);
         log("stage=l2hc_quality restored=" + qualityMode);
         // 兜底采样率偏好（默认 48 kHz）。系统下拉的每连接请求在 native 层
@@ -257,10 +308,57 @@ public final class L2hcFeature implements CodecFeature {
                 // 显式请求以 native 在协商路径记录的值为准确实反映栈写入。
                 int request = L2hcNative.nativeLastRateRequest();
                 boolean explicitRequest = request == 2 || request == 8;
+                final String addr = device.getAddress();
+                boolean prefer96 = restored.getBoolean(PREF_RATE_96K, false);
                 log("stage=l2hc_rate observe request=" + request + " rate=" + rate
-                        + " chosen96=" + chosen96 + " write=" + explicitRequest);
-                if (!explicitRequest) return;
-                if (chosen96 != restored.getBoolean(PREF_RATE_96K, false)) setRatePreference(chosen96);
+                        + " chosen96=" + chosen96 + " prefer=" + prefer96
+                        + " write=" + explicitRequest);
+
+                if (explicitRequest) {
+                    Integer tries = rateCorrectTries.get(addr);
+                    if (request == 2) {
+                        // 显式 48k：用户真的在下拉里选了 48k，永远尊重并写回，
+                        // 同时清除本连接的纠偏状态。
+                        rateCorrectTries.remove(addr);
+                        if (chosen96 != prefer96) setRatePreference(chosen96);
+                        return;
+                    }
+                    // request == 8（显式 96k）。若本连接发起过纠偏（tries>0），
+                    // 这个 96k 是我们写的 preference，不是用户选择：纠偏成功就
+                    // 清状态，失败也绝不写回，避免把持久化偏好污染成 48k。
+                    if (tries != null && tries > 0) {
+                        if (chosen96) {
+                            rateCorrectTries.remove(addr);
+                            log("stage=l2hc_rate corrected_ok request=" + request);
+                        }
+                        return;
+                    }
+                    // 用户真实选 96k：写回偏好。
+                    if (chosen96 != prefer96) setRatePreference(chosen96);
+                    return;
+                }
+
+                // 无显式请求：当前采样率来自 ROM 默认或我们自己的偏好。
+                // 偏好要 96k、当前却是 48k —— 这就是耳机长期断开后 ROM 以默认
+                // 48k 建链的情形（12-09 用户反馈）。主动写 96k preference 纠偏。
+                if (prefer96 && !chosen96) {
+                    long now = System.currentTimeMillis();
+                    Long last = rateCorrectAt.get(addr);
+                    Integer tries = rateCorrectTries.get(addr);
+                    int n = tries == null ? 0 : tries;
+                    if (n < 3 && (last == null || now - last > 8000L)) {
+                        if (force96k(host, device, status)) {
+                            rateCorrectAt.put(addr, now);
+                            rateCorrectTries.put(addr, n + 1);
+                            log("stage=l2hc_rate correct=96k try=" + (n + 1)
+                                    + " request=" + request + " rate=" + rate);
+                        } else {
+                            log("stage=l2hc_rate correct_no_candidate request=" + request);
+                        }
+                    } else if (n >= 3) {
+                        log("stage=l2hc_rate correct_exhausted tries=" + n);
+                    }
+                }
             } catch (Throwable error) {
                 log("stage=l2hc_rate persist_error=" + error);
             }

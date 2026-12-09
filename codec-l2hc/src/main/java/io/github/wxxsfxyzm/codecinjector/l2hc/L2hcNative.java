@@ -6,7 +6,7 @@ final class L2hcNative {
     private L2hcNative() {
     }
 
-    /** 码率档位：0 自适应（640/320/192），1/2/3 固定 640/320/192 kbps。 */
+    /** 码率档位：0 自适应（960/640/320/192 阶梯），1/2/3/4 固定 960/640/320/192 kbps。 */
     static native void nativeSetQualityMode(int mode);
 
     /** 启用让耳机通告 L2HC 的 Echo1 audio-SDP 握手。 */

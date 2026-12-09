@@ -117,10 +117,10 @@ final class L2hcSettingsQualityBridge {
         Object created = dropdown.getConstructor(Context.class).newInstance(context);
         Class<?> c = created.getClass();
         c.getMethod("setKey", String.class).invoke(created, KEY);
-        c.getMethod("setTitle", CharSequence.class).invoke(created, "蓝牙音频 L2HC 编解码器：播放质量");
+        c.getMethod("setTitle", CharSequence.class).invoke(created, "蓝牙音频 L2HC V2 编解码器：播放质量");
         c.getMethod("setPersistent", boolean.class).invoke(created, false);
         c.getMethod("setEntryValues", CharSequence[].class)
-                .invoke(created, (Object) new CharSequence[] {"0", "1", "2", "3"});
+                .invoke(created, (Object) new CharSequence[] {"0", "1", "2", "3", "4"});
         Class<?> preferenceClass = Class.forName("androidx.preference.Preference", false, loader);
         group.getClass().getMethod("addPreference", preferenceClass).invoke(group, created);
         c.getMethod("setOrder", int.class).invoke(created, order);
@@ -181,10 +181,11 @@ final class L2hcSettingsQualityBridge {
     private static CharSequence[] entries() {
         // 文案与 l2hc_interface.cpp::bitrate_for_mode() 保持同步。措辞沿用
         // 系统 LDAC 播放质量项的句式（自适应比特率 / 偏重音频质量 / 兼顾 / 偏重连接）。
-        // 阶梯是 640/320/192 kbps；档位 0 是真自适应，从最高档起步，
+        // 阶梯是 960/640/320/192 kbps；档位 0 是真自适应，从最高档(960)起步，
         // 遇 ACL 拥塞降档，长时间干净后恢复。
         return new CharSequence[] {
                 "尽可能提供更佳音质（自适应比特率）",
+                "偏重音频质量（960kbps）",
                 "偏重音频质量（640kbps）",
                 "兼顾音频和连接质量（320kbps）",
                 "偏重连接质量（192kbps）",
@@ -201,7 +202,7 @@ final class L2hcSettingsQualityBridge {
             c.getMethod("setEnabled", boolean.class).invoke(target, l2hc);
             c.getMethod("setValue", String.class).invoke(target, Integer.toString(mode));
             c.getMethod("setSummary", CharSequence.class)
-                    .invoke(target, l2hc ? entries[mode] : "仅在使用 L2HC 时可用");
+                    .invoke(target, l2hc ? entries[mode] : "仅在使用 L2HC V2 时可用");
         } catch (ReflectiveOperationException error) {
             Log.e(TAG, "stage=l2hc_settings_quality event=refresh_failed error=" + error);
         }

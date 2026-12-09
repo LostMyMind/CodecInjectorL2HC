@@ -15,9 +15,9 @@ namespace l2hc {
 // 当 libl2hcV2.so 或其入口点不可用时返回 nullptr。
 const port::EncoderInterface* bind(const port::StackApi& stack);
 
-// 来自开发者选项的码率档位：0 自适应（从 640 kbps 起，遇 ACL 拥塞降档），
-// 1/2/3 固定 640/320/192 kbps。对正在播放的流立即生效，下次编码器初始化也生效。
-// 下次编码器初始化时也生效。
+// 来自开发者选项的码率档位：0 自适应（从 960 kbps 起，遇 ACL 拥塞沿
+// 960/640/320/192 阶梯降档），1/2/3/4 固定 960/640/320/192 kbps。
+// 对正在播放的流立即生效，下次编码器初始化也生效。
 void set_quality_mode(uint32_t mode);
 // 当前码率（bps），由 codec table 上报。
 int32_t current_bitrate_bps();

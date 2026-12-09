@@ -29,18 +29,20 @@ constexpr uint32_t kBits = 24;
 constexpr uint32_t kBytesPerSample = kBits / 8;
 constexpr uint32_t kIntervalMs = 10;
 
-// 码率（kbps）。阶梯从高到低，仿照在本副耳机上稳定跑过 ~12 分钟、零发包失败的
-// vendor 参考 port（0x4C37，对方码率掩码 0x058）的 640 kbps。旧的「640 会在 32 帧后 ABORT」
-// 是 framing/96k 修复之前的结论；线上的 0x0160 CIE 是*能力*
-// 声明，并不锁定实际码率，所以编码器速率可以在阶梯内变动而无需重协商 AVDTP。
+// 码率（kbps）。阶梯从高到低。线上的 0x0160 CIE 是*能力*声明，并不锁定
+// 实际码率，所以编码器速率可以在阶梯内变动而无需重协商 AVDTP。
+// 960 kbps 的准确值来自老项目从华为 P60 libbluetooth.so 的
+// L2hcV2A2dpVendorCodecBitrateString 逆向出的 8 档阶梯（960/640/528/320/256/192/144/96），
+// 并在这副 0x4C37 耳机上实测稳定；1500/UHD 是耳机侧不可达，960 是稳定上限。
 //
-// 开发者档位：0 = 自适应（遇 ACL 拥塞沿阶梯降档，长时间干净后恢复），
-// 1/2/3 = 固定高/中/低。
+// 开发者档位：0 = 自适应（从最高档起步，遇 ACL 拥塞沿阶梯降档，长时间干净后恢复），
+// 1/2/3/4 = 固定 960/640/320/192 kbps。
 //
+constexpr uint32_t kBitrateTop = 960;
 constexpr uint32_t kBitrateHigh = 640;
 constexpr uint32_t kBitrateMedium = 320;
 constexpr uint32_t kBitrateLow = 192;
-constexpr uint32_t kLadder[] = {kBitrateHigh, kBitrateMedium, kBitrateLow};
+constexpr uint32_t kLadder[] = {kBitrateTop, kBitrateHigh, kBitrateMedium, kBitrateLow};
 constexpr uint32_t kLadderSize = sizeof(kLadder) / sizeof(kLadder[0]);
 
 // 自适应（档位 0）调参。源每 slot 写 10 ms 帧；一次 AVDT_WriteReq 失败
@@ -53,11 +55,12 @@ constexpr uint64_t kAbrCooldownUs = 60ULL * 1000 * 1000;  // 降档后 60 秒冷
 
 uint32_t bitrate_for_mode(uint32_t mode) {
     switch (mode) {
-        case 1: return kBitrateHigh;
-        case 2: return kBitrateMedium;
-        case 3: return kBitrateLow;
+        case 1: return kBitrateTop;      // 960 kbps
+        case 2: return kBitrateHigh;     // 640 kbps
+        case 3: return kBitrateMedium;   // 320 kbps
+        case 4: return kBitrateLow;      // 192 kbps
         case 0:
-        default: return kLadder[0];  // 自适应从最高档起步
+        default: return kLadder[0];  // 自适应从最高档（960）起步
     }
 }
 
@@ -82,7 +85,7 @@ bool faulted;
 uint32_t quality_mode = 0;  // 原子：由控制线程写
 // 自适应码率状态（仅档位 0）。active_bitrate 是编码器实际运行的速率，
 // 也是 current_bitrate_bps() 上报的值。
-uint32_t active_bitrate = kBitrateHigh;  // 原子
+uint32_t active_bitrate = kBitrateTop;  // 原子
 uint32_t ladder_index = 0;              // kLadder 的索引
 uint32_t abr_last_fail;                 // 上次评估时的 enqueue_fail() 快照
 uint64_t abr_last_eval;                 // 上次评估的单调时间
@@ -338,7 +341,7 @@ const port::EncoderInterface kInterface{
 }  // namespace
 
 void set_quality_mode(uint32_t mode) {
-    const uint32_t safe = mode <= 3 ? mode : 0U;
+    const uint32_t safe = mode <= 4 ? mode : 0U;
     __atomic_store_n(&quality_mode, safe, __ATOMIC_RELAXED);
     // 当流正在播放时，开发者选项的改动应当无需重连就能听到。
     // 重置自适应状态并立即应用新的基准速率；下次会话 init() 也会重新应用。
