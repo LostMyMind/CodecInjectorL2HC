@@ -102,23 +102,26 @@ void make_config_cie(uint8_t* out) {
     serialize({kCodecL2hcV2, kBps24Code, kRate48kMask, 0x0160}, out);
 }
 
-bool make_config(const uint8_t* peer, uint8_t* out) {
+bool make_config(const uint8_t* peer, uint8_t* out, bool prefer_96k) {
     Info parsed;
     if (!parse(peer, &parsed) || parsed.codec_id != kCodecL2hcV2 ||
         parsed.bits_code != kBps24Code)
         return false;
-    // Pick 48 kHz first: it is the rate in the audible SET_CONFIGURATION
-    // captures for this earbud (0x04 / 0x0160), and the encoder must run at the
-    // same rate as the config we put on the wire. 96 kHz was tried with a
-    // 0x14/0x0F70 config and ABORTed after 32 frames; keep it only as a
-    // fallback for peers that do not offer 48 kHz.
+    // Pick exactly one rate -- the same one-hot form the audible SET_CONFIGURATION
+    // capture carries (0x04 / 0x0160). Never send 0x14 (48|96): an early attempt
+    // with 0x14 plus a 0x0F70 bitrate mask ABORTed after ~32 frames. 96 kHz uses
+    // the pure 0x10 bit with the normal 0x0160 bitrate, which is the config the
+    // reference stack negotiates when the user asks for 96 kHz.
+    // Priority follows the author's SSC UHQ hook: honour the framework's explicit
+    // 96 kHz request when the peer advertises it, otherwise stay on 48 kHz.
+    const uint8_t has96 = static_cast<uint8_t>(parsed.rate_mask & (kRate96kMask | kRate96kLegacyMask));
     uint8_t rate = 0;
-    if (parsed.rate_mask & kRate48kMask) {
+    if (prefer_96k && has96) {
+        rate = (parsed.rate_mask & kRate96kMask) ? kRate96kMask : kRate96kLegacyMask;
+    } else if (parsed.rate_mask & kRate48kMask) {
         rate = kRate48kMask;
-    } else if (parsed.rate_mask & kRate96kMask) {
-        rate = kRate96kMask;
-    } else if (parsed.rate_mask & kRate96kLegacyMask) {
-        rate = kRate96kLegacyMask;
+    } else if (has96) {
+        rate = (parsed.rate_mask & kRate96kMask) ? kRate96kMask : kRate96kLegacyMask;
     }
     if (!rate) return false;
     // 0x0160 matches both the peer's declared bitrate mask and the audible

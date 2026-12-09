@@ -10,4 +10,12 @@ final class L2hcNative {
 
     /** Enables the Echo1 audio-SDP handshake that makes the earbud offer L2HC. */
     static native void nativeSetEchoEnabled(boolean enabled);
+
+    /**
+     * Fallback sample-rate preference: 96 kHz when the framework requests no explicit rate.
+     * The framework's per-connection request (developer-options "Bluetooth audio sample rate")
+     * is written into the codec object and always takes priority over this. Mirrors the author's
+     * SSC nativeSetUhq.
+     */
+    static native void nativeSetRate96k(boolean preferred);
 }

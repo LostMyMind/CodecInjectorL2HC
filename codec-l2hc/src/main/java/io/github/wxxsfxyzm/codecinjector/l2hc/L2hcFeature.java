@@ -38,6 +38,11 @@ public final class L2hcFeature implements CodecFeature {
     private static final String PREFS_NAME = "codecinjector_l2hc";
     private static final String PREFS_FORMER = "l2hc_port";
     private static final String PREF_QUALITY = "quality_mode";
+    // Fallback sample rate when the framework requests no explicit rate. The
+    // developer-options "Bluetooth audio sample rate" dropdown is the primary
+    // control: the stack writes its choice into the codec object and native reads
+    // it (mirroring the author's SSC UHQ hook). This only decides the default.
+    private static final String PREF_RATE_96K = "rate_96k";
 
     @Override public CodecInfo codec() {
         return CODEC;
@@ -186,6 +191,12 @@ public final class L2hcFeature implements CodecFeature {
         qualityMode = saved >= 0 && saved <= 3 ? saved : 0;
         L2hcNative.nativeSetQualityMode(qualityMode);
         log("stage=l2hc_quality restored=" + qualityMode);
+        // Fallback sample-rate preference (48 kHz default). The system dropdown's
+        // per-connection request wins in native, so this only applies when the
+        // framework asks for no explicit rate.
+        boolean rate96 = prefs.getBoolean(PREF_RATE_96K, false);
+        L2hcNative.nativeSetRate96k(rate96);
+        log("stage=l2hc_rate restored_96k=" + rate96);
         IntentFilter filter = new IntentFilter();
         filter.addAction(L2hcSettingsQualityBridge.ACTION_SET);
         filter.addAction(L2hcSettingsQualityBridge.ACTION_QUERY);

@@ -1,6 +1,7 @@
 #include <jni.h>
 
 #include "l2c_echo_hook.h"
+#include "l2hc_codec_state.h"
 #include "l2hc_interface.h"
 #include "port_api.h"
 
@@ -16,4 +17,11 @@ Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeSetEchoEnabled(JNIE
                                                                             jboolean enabled) {
     l2hc::echo::set_enabled(enabled == JNI_TRUE);
     port::info("l2hc_echo_enabled", enabled == JNI_TRUE, 0);
+}
+
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT void JNICALL
+Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeSetRate96k(JNIEnv*, jclass,
+                                                                        jboolean enabled) {
+    l2hc::set_rate_preference(enabled == JNI_TRUE);
+    port::info("l2hc_rate_96k_pref", enabled == JNI_TRUE, 0);
 }

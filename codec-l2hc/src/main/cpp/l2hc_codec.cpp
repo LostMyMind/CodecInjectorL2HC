@@ -82,6 +82,15 @@ bool packet_timestamp(const uint8_t*, const uint8_t* data, uint32_t* timestamp) 
     return true;
 }
 
+// CodecPlugin::make_config adapter. The core hands us the live A2dpCodecConfig
+// object; prefer_96k_for() reads the framework's requested sample rate from it
+// (the developer-options "Bluetooth audio sample rate" dropdown writes kUser+8),
+// using the same decision as select_codec() so the chosen CIE and the on-wire
+// SET_CONFIGURATION always agree.
+bool make_config_adapter(const void* codec, const uint8_t* peer, uint8_t* result) {
+    return make_config(peer, result, prefer_96k_for(codec));
+}
+
 const port::CodecPlugin kPlugin{
     "L2HC",
     kIndex,
@@ -95,7 +104,7 @@ const port::CodecPlugin kPlugin{
     get_encoder,
     build_header,
     packet_timestamp,
-    l2hc::make_config,
+    make_config_adapter,
 };
 }  // namespace
 

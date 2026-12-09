@@ -414,7 +414,7 @@ bool route_set_codec_config(void* self, const uint8_t* peer, bool is_cap, uint8_
     // make_config writes exactly 12 bytes (the vendor codec info element).
     // Zero those 12 and leave the rest of the 45-byte area untouched.
     uint8_t config[12] = {0};
-    if (!plugin->make_config(peer, config)) return accepted;
+    if (!plugin->make_config(self, peer, config)) return accepted;
     memcpy(result, config, sizeof(config));
     if (logs_left(&vendor_logs)) {
         info("set_config_result", static_cast<int>(is_cap), plugin->index);

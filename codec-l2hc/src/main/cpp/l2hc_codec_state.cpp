@@ -15,6 +15,11 @@ using namespace port::codec_object;
 
 namespace {
 
+// Default sample-rate preference used when the framework requests no explicit
+// rate (same role as the author's SSC uhq_preferred). Java sets this from the
+// persisted setting; the framework's per-connection kUser request always wins.
+bool prefer_96k = false;
+
 void set_audio(void* object, size_t offset, uint32_t rates) {
     port::codec_object::set_audio(object, offset, kIndex, rates, kBits24, kStereo);
 }
@@ -44,7 +49,16 @@ bool set_peer_capability(void* object, const uint8_t* peer) {
 uint8_t select_codec(void* object, const uint8_t* peer, bool is_capability,
                      uint8_t* selected) {
     uint8_t config[kInfoSize];
-    if (!make_config(peer, config)) return is_capability ? kUnsupported : kBadCodec;
+
+    // Sample-rate selection mirrors the author's SSC UHQ hook
+    // (ssc_codec_state.cpp::select_ssc_codec): the framework writes the user's
+    // requested rate into kUser+8 when the developer-options sample-rate dropdown
+    // changes. An explicit 96 kHz request picks 96 kHz; an explicit 48 kHz request
+    // picks 48 kHz; when no rate is requested we fall back to the persisted
+    // preference. Keeping this in the negotiation path makes the system dropdown
+    // and the L2HC stream renegotiate together, with no manual reconnect.
+    const bool prefer96 = prefer_96k_for(object);
+    if (!make_config(peer, config, prefer96)) return is_capability ? kUnsupported : kBadCodec;
 
     Info chosen;
     if (!parse(config, &chosen)) return kUnsupported;
@@ -52,7 +66,7 @@ uint8_t select_codec(void* object, const uint8_t* peer, bool is_capability,
     // one-hot mask. Translate the selected CIE rate to the field value.
     uint32_t rates = 0;
     if (chosen.rate_mask & kRate48kMask) rates |= kRate48k;
-    if (chosen.rate_mask & kRate96kMask) rates |= kRate96k;
+    if (chosen.rate_mask & (kRate96kMask | kRate96kLegacyMask)) rates |= kRate96k;
     if (!rates) rates = kRate48k;
 
     // A2DP vendor codec info handed to the stack needs the AVDTP service-capability
@@ -70,6 +84,20 @@ uint8_t select_codec(void* object, const uint8_t* peer, bool is_capability,
     set_info(field(object, kPeerConfig), peer, kInfoSize);
     set_audio(object, kCurrent, rates);
     return kSuccess;
+}
+
+void set_rate_preference(bool enabled) {
+    __atomic_store_n(&prefer_96k, enabled, __ATOMIC_RELAXED);
+}
+
+bool prefer_96k_for(const void* object) {
+    bool want = __atomic_load_n(&prefer_96k, __ATOMIC_RELAXED);
+    if (object) {
+        const uint32_t requested = get_u32(object, kUser + 8);
+        if (requested == kRate96k) want = true;
+        else if (requested == kRate48k) want = false;
+    }
+    return want;
 }
 
 }  // namespace l2hc

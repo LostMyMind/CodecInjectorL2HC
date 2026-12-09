@@ -33,7 +33,9 @@ struct CodecPlugin {
     // this codec's chosen config, parsed from the peer capability. The generic
     // Ext implementation leaves vendor codecs' config empty, so a codec that
     // needs a real CIE in SET_CONFIGURATION supplies it here. nullptr = pass through.
-    bool (*make_config)(const uint8_t* peer, uint8_t* result);
+    // `codec` is the live A2dpCodecConfig object (may be null); a codec can read
+    // framework state such as the user's requested sample rate from it.
+    bool (*make_config)(const void* codec, const uint8_t* peer, uint8_t* result);
 };
 
 constexpr size_t kMaxCodecs = 8;

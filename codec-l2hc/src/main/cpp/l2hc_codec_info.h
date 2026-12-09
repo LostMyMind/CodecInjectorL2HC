@@ -51,6 +51,9 @@ void make_capability(uint8_t* out);
 // capability and this block must both be a valid, negotiable configuration.
 void make_config_cie(uint8_t* out);
 // The configuration for that profile; false when the peer does not support it.
-bool make_config(const uint8_t* peer, uint8_t* out);
+// `prefer_96k` selects the 96 kHz CIE when the peer advertises it; otherwise 48 kHz
+// wins (the rate this earbud streamed stably). Mirrors the framework's user
+// sample-rate request, the same way the author's SSC UHQ hook reads kUser+8.
+bool make_config(const uint8_t* peer, uint8_t* out, bool prefer_96k);
 
 }  // namespace l2hc

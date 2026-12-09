@@ -22,7 +22,7 @@ int main() {
     // Config built from the peer: 48 kHz and big-endian 0x0160, matching the
     // audible SET_CONFIGURATION capture on this earbud.
     uint8_t config[kInfoSize];
-    assert(make_config(kPeer, config));
+    assert(make_config(kPeer, config, false));
     const int off = 0;  // serialize writes the bare 12-byte block (marker at 0)
     assert(config[off + 0] == kVendorType);
     assert(config[off + 8] == kRate48kMask);
