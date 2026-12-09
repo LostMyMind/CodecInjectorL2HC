@@ -222,6 +222,79 @@ All actions are prefixed `io.github.wxxsfxyzm.codecinjector.action.`. Identity c
   first-class codec registered through the provider/plugin registry, alongside SSC 18 and AAC-ELD
   17. Its codec table is marked with no offload extension, so the stack places it on the software
   datapath and leaves LDAC and other offloaded codecs on the DSP — no runtime identity guessing.
+
+### The Echo1 handshake — the key difference from SSC
+
+SSC needs no private handshake: once the codec is registered, the stack negotiates it through the
+normal A2DP path. L2HC does not work that way. The earbud only starts codec discovery — and only then
+offers L2HC in its capabilities — **after** the phone has completed Huawei's private `Hiecho` (Echo1)
+exchange over the L2CAP signalling channel (`l2c_echo_hook.cpp`, `l2c_echo_protocol.*`). Registering
+the codec alone leaves it absent from the peer's capabilities, so the stack never selects it.
+
+The module hooks the stack's L2CAP echo callbacks and reproduces what a Huawei phone sends:
+
+- **Service capability list** (msgid 1, svc `0x01`/cmd `0x01`) — the earbud's first message each
+  connection, asking which Hiecho services (SIDs) the phone implements. Answered with the literal
+  list `1..10`; SID 10 is the audio path, so an empty or partial answer omits the audio service.
+- **Echo1 SDP** (svc `0x05`/cmd `0x01`) — exchange our own Echo1 data block; the earbud answers with
+  its block (product id etc.), which marks the exchange complete. Only after this does the earbud
+  advertise L2HC.
+- **Audio capability** (msgid 45, svc `0x08`/cmd `0x0a`) — asked once before and once after
+  SET_CONFIGURATION; answered with the 13-byte flattened value (value 19, absVolume 1, join 385 ms,
+  music/HWA/other 280 ms). Without it the earbud lacks parameters it reads before accepting media.
+- **Generic ACK** — every other request gets `[msgType][len=1][0x00]`, mirroring the P50 Pocket Java
+  default branch (`hwHiechoProcessParseData`); no reply at all makes the peer think the phone stopped
+  listening. Echo1's own svc/cmd must be excluded **by identity, not payload shape**, because some
+  svc5/cmd1 frames carry other TLVs — a generic ACK there breaks the audio-SDP exchange.
+- **Proactive Echo1.** Relying on the passive path (wait for the earbud to speak, then answer) pushes
+  our SDP exchange — and thus the earbud's L2HC offer — **after** the initial codec negotiation, so
+  L2HC is not selectable on that connection. The module therefore also sends Echo1 at AVDTP link-up
+  (`bta_av_conn_cback`), before GET_CAPABILITIES, so L2HC is in the selectable list at connect time,
+  matching the "current on fresh connection" timing that lets SSC establish cleanly. This path uses
+  its own request buffer (different thread from the L2CAP callback), tries once per peer per session
+  (`sent_sdp`), only marks sent when a send actually succeeds (so an early no-LCB attempt can still
+  retry), and is optional — if that symbol is hidden, the passive path still works.
+
+**SSC vs L2HC at connect time**
+
+| | SSC | L2HC |
+|---|---|---|
+| Private handshake | none; normal A2DP negotiation | Echo1 (Hiecho) exchange over L2CAP required before the earbud offers the codec |
+| When the codec becomes selectable | on registration | only after Echo1 SDP completes on a fresh connection (SID 10 read at connect) |
+| Capability element | short vendor CIE `09 00 ff 75 00 00 00 03 01 <mode>` | 12-byte CIE `ff 7d 02 00 00 37 4c 02 04 01 60 08 00`, wrapped in `0c 00` framing |
+| Rate source | peer bits + per-device UHQ switch | framework request at `kUser + 8` + saved preference, one predicate used in two places |
+| Encoder | in-tree open CELT encoder | Huawei `libl2hcV2.so` from the APK via the generic dispatcher |
+
+### Pitfalls when porting L2HC the way SSC was ported
+
+These are the concrete traps that came from assuming the SSC recipe would carry over:
+
+- **Registering the codec and expecting negotiation to start it.** It does not: without the Echo1
+  exchange the earbud never offers L2HC, so the codec is registered but never selected.
+- **Answering Echo1 too late.** The passive-only path leaves L2HC out of the first negotiation; the
+  proactive AVDTP-link-up Echo1 exists solely to close that window.
+- **Trying to repair selectability after the fact.** Re-asking msgid 1 on msgid 45 was tried and
+  reverted: the earbud replies (18-byte `svc1/cmd1` response) but the ROM does not rebuild the codec
+  selectable list from it on an existing Hiecho link — L2HC still falls back to AAC. The stack reads
+  SID 10 **only during a fresh A2DP connection**, so a handshake missed at connect time cannot be
+  fixed later without reconnecting.
+- **Letting our own frames loop back.** Frames that our Echo1 hook sends appear in the stack's echo
+  table; if not recognised and dropped (`echo_own_dropped`), they trigger an endless request/response
+  storm.
+- **Replying to Echo1 by payload shape.** Covered above — must be by svc/cmd identity.
+- **CIE copied from a different capture.** The `0x14`/`0x0F70` combination came from another Huawei
+  capture and advertised a rate/bitrate pair the FreeClip 2 never declared → ABORT about 32 frames
+  in. The declared capability here is a single rate plus `0x0160` (320|192|144 kbps).
+- **A bare CIE in SET_CONFIGURATION.** Unlike SSC's short `09 00 ff 75 ...` element, the L2HC CIE is
+  12 bytes and needs the `0c 00` AVDTP framing (LOSC/audio) on the wire; without it the stack sees an
+  empty config and drops the link after ~32 packets.
+- **Enqueue/START assumptions inherited from SSC.** The stack skips the vendor `build_header`, so the
+  plugin writes the RTP header itself; a new codec has no cached START handle in the bta_av SCB, so
+  START must be retried with the live SCB (only while this soft session is active) to avoid
+  `ERR_BAD_STATE(3)`; and the RTP clock must be a monotonic 10 ms accumulator, not "one timestamp per
+  emitted frame", because the stack's `enqueue_callback` skips a tick about every 13 frames — copied
+  verbatim from SSC that runs ~6.8% slow and underruns every 4 s.
+
 - **Codec information** (`l2hc_codec_info`). The vendor-specific CIE carries vendor `0x027d`, codec
   `0x4c37`, 24-bit, a rate mask and a bitrate field (`0x0160`). On the wire it is wrapped in the
   AVDTP framing `0c 00` + 12-byte CIE; a bare CIE makes the stack treat SET_CONFIGURATION as empty and
