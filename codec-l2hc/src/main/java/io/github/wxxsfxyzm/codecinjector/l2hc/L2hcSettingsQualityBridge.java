@@ -117,7 +117,7 @@ final class L2hcSettingsQualityBridge {
         Object created = dropdown.getConstructor(Context.class).newInstance(context);
         Class<?> c = created.getClass();
         c.getMethod("setKey", String.class).invoke(created, KEY);
-        c.getMethod("setTitle", CharSequence.class).invoke(created, "蓝牙音频 L2HC V2 编解码器：播放质量");
+        c.getMethod("setTitle", CharSequence.class).invoke(created, "蓝牙音频 L2HC 编解码器：播放质量");
         c.getMethod("setPersistent", boolean.class).invoke(created, false);
         c.getMethod("setEntryValues", CharSequence[].class)
                 .invoke(created, (Object) new CharSequence[] {"0", "1", "2", "3", "4"});
@@ -202,7 +202,7 @@ final class L2hcSettingsQualityBridge {
             c.getMethod("setEnabled", boolean.class).invoke(target, l2hc);
             c.getMethod("setValue", String.class).invoke(target, Integer.toString(mode));
             c.getMethod("setSummary", CharSequence.class)
-                    .invoke(target, l2hc ? entries[mode] : "仅在使用 L2HC V2 时可用");
+                    .invoke(target, l2hc ? entries[mode] : "仅在使用 L2HC 时可用");
         } catch (ReflectiveOperationException error) {
             Log.e(TAG, "stage=l2hc_settings_quality event=refresh_failed error=" + error);
         }

@@ -28,7 +28,7 @@ import io.github.wxxsfxyzm.codecinjector.core.PortRuntime;
  */
 public final class L2hcFeature implements CodecFeature {
     // 16 是空闲的 UNKNOWN 源槽；5 是 LC3，19=LHDC V5，20=MIHC，21..29 是 sink。
-    static final CodecInfo CODEC = new CodecInfo(16, 0x0000004c37027dffL, "L2HC V2");
+    static final CodecInfo CODEC = new CodecInfo(16, 0x0000004c37027dffL, "L2HC");
     private static final String TAG = "CodecInjector";
     private static volatile int qualityMode;
     // 蓝牙进程内共享的 Prefs：码率与采样率偏好都从它恢复，也由它写回。

@@ -1,7 +1,7 @@
 // 作者：LostMyMind
 #pragma once
 
-// 对已构造好的 Android 17 A2dpCodecConfig 对象（华为 L2HC V2）的操作。
+// 对已构造好的 Android 17 A2dpCodecConfig 对象（华为 L2HC）的操作。
 // 构造、同步与注册属于核心层（stack.cpp），与 SSC、AAC-ELD 完全一样。
 //
 

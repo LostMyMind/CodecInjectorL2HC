@@ -42,7 +42,7 @@ struct Info {
 // 仅媒体类型、codec 类型、vendor 与 codec ID（A2DP_VendorSourceCodecIndex 的问题）。
 bool is_l2hc(const uint8_t* info);
 bool parse(const uint8_t* info, Info* out);
-// 该元素是否允许本源发送的 profile：L2HC V2、24-bit、96 kHz。
+// 该元素是否允许本源发送的 profile：L2HC、24-bit、96 kHz。
 bool supports_profile(const uint8_t* info);
 // 本地 SEP capability（12 字节）。
 void make_capability(uint8_t* out);

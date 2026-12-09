@@ -93,7 +93,7 @@ bool make_config_adapter(const void* codec, const uint8_t* peer, uint8_t* result
 }
 
 const port::CodecPlugin kPlugin{
-    "L2HC V2",
+    "L2HC",
     kIndex,
     UINT64_C(0x0000004c37027dff),  // 0xff | vendor << 8 | codec << 24
     1200000,  // 对方提供 L2HC 时，优先级高于旧 codec
