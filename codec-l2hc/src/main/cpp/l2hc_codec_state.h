@@ -1,31 +1,32 @@
+// 作者：LostMyMind
 #pragma once
 
-// Operations on an already constructed Android 17 A2dpCodecConfig object for
-// Huawei L2HC V2. Construction, synchronisation and registration belong to the
-// core (stack.cpp), exactly as for SSC and AAC-ELD.
+// 对已构造好的 Android 17 A2dpCodecConfig 对象（华为 L2HC V2）的操作。
+// 构造、同步与注册属于核心层（stack.cpp），与 SSC、AAC-ELD 完全一样。
+//
 
 #include <stdint.h>
 
 namespace l2hc {
 
-// The source codec slot. 16 is a free UNKNOWN source index on this stack
-// (17=AAC-ELD, 18=SSC are ours; 21..29 are sink slots). Kept as a single
-// constant so bring-up on another ROM only needs one edit.
+// 源 codec 槽位。16 在这版栈上是空闲的 UNKNOWN 源索引
+// （17=AAC-ELD、18=SSC 是我们的；21..29 是 sink 槽）。
+// 保持单一常量，便于在别的 ROM 上适配时只改一处。
 constexpr int32_t kIndex = 16;
 
 bool init_codec(void* object);
 bool set_peer_capability(void* object, const uint8_t* peer);
 uint8_t select_codec(void* object, const uint8_t* peer, bool is_capability,
                      uint8_t* selected);
-// Fallback sample-rate preference for connections where the framework requests
-// no explicit rate (mirrors the author's SSC set_uhq_preferred). An explicit
-// per-connection kUser request still takes priority over this.
+// 框架没有显式请求速率的连接所用的兜底采样率偏好
+// （对应原作者的 SSC set_uhq_preferred）。显式的
+// 每连接 kUser 请求仍优先于这个。
 void set_rate_preference(bool prefer_96k);
-// Effective 96 kHz preference for a live codec object: the framework's explicit
-// kUser rate request (developer-options sample-rate dropdown) wins; when absent,
-// the persisted preference set by set_rate_preference() is the fallback. Used by
-// both select_codec() and the setCodecConfig adapter so the chosen CIE and the
-// on-wire SET_CONFIGURATION never disagree.
+// 对活 codec 对象计算出的有效 96 kHz 偏好：框架显式的
+// kUser 速率请求（开发者选项采样率下拉）优先；没有时以
+// set_rate_preference() 持久化的偏好兜底。select_codec() 和
+// setCodecConfig 适配器都用它，保证选中的 CIE 与线上
+// SET_CONFIGURATION 永不分歧。
 bool prefer_96k_for(const void* object);
 
 }  // namespace l2hc

@@ -1,3 +1,4 @@
+// 作者：LostMyMind
 #include <jni.h>
 
 #include "l2c_echo_hook.h"

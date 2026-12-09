@@ -1,4 +1,5 @@
-// The A2dpCodecConfig vtable entries L2HC supplies. Same shape as SSC/AAC-ELD.
+// 作者：LostMyMind
+// L2HC 提供的 A2dpCodecConfig vtable 项。结构与 SSC/AAC-ELD 相同。
 
 #include "l2hc_codec_table.h"
 
@@ -10,11 +11,11 @@ namespace l2hc {
 namespace {
 
 int32_t bitrate(const void*) {
-    // Report the bitrate matching the developer-option mode. The encoder reads
-    // the same setting so the advertised and actual rate stay in step.
+    // 上报与开发者选项档位一致的码率。编码器读同一个设置，
+    // 保证对外声明与实际速率同步。
     return static_cast<int32_t>(current_bitrate_bps());
 }
-bool no_marker(const void*) { return false; }  // L2HC RTP uses PT=96 with marker clear
+bool no_marker(const void*) { return false; }  // L2HC RTP 用 PT=96 且 marker 清零
 bool no_offload_extension(const void*) { return false; }
 void debug(void*, int32_t) {}
 

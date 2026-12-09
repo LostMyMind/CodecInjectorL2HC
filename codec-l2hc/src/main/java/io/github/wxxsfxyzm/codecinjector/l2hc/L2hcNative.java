@@ -1,21 +1,22 @@
+// 作者：LostMyMind
 package io.github.wxxsfxyzm.codecinjector.l2hc;
 
-/** The L2HC codec plugin's native controls (in the module's native library). */
+/** L2HC codec 插件的 native 控制接口（在模块的 native library 里）。 */
 final class L2hcNative {
     private L2hcNative() {
     }
 
-    /** Bitrate mode: 0 adaptive (640/320/192), 1/2/3 fixed 640/320/192 kbps. */
+    /** 码率档位：0 自适应（640/320/192），1/2/3 固定 640/320/192 kbps。 */
     static native void nativeSetQualityMode(int mode);
 
-    /** Enables the Echo1 audio-SDP handshake that makes the earbud offer L2HC. */
+    /** 启用让耳机通告 L2HC 的 Echo1 audio-SDP 握手。 */
     static native void nativeSetEchoEnabled(boolean enabled);
 
     /**
-     * Fallback sample-rate preference: 96 kHz when the framework requests no explicit rate.
-     * The framework's per-connection request (developer-options "Bluetooth audio sample rate")
-     * is written into the codec object and always takes priority over this. Mirrors the author's
-     * SSC nativeSetUhq.
+     * 兜底采样率偏好：框架无显式请求速率时用 96 kHz。
+     * 框架每连接的请求（开发者选项「蓝牙音频采样率」）写进 codec 对象，且始终
+     * 优先于本值。
+     * 仿照原作者的 SSC nativeSetUhq。
      */
     static native void nativeSetRate96k(boolean preferred);
 }

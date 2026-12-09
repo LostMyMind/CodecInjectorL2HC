@@ -1,3 +1,4 @@
+// 作者：LostMyMind
 #include "l2c_echo_state.h"
 
 #include <string.h>
@@ -72,7 +73,7 @@ bool State::is_own_echo(const uint8_t* frame, size_t len) {
         size_t slot = i % kTxRing;
         if (own_[slot].len == len && own_[slot].crc == c) {
             own_[slot].len = 0;
-            own_[slot].crc = 0xFFFF;  // consume: never swallow twice
+            own_[slot].crc = 0xFFFF;  // 消费掉：绝不重复吞
             return true;
         }
     }

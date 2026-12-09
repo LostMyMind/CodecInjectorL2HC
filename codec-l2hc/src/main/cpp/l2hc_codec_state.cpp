@@ -1,7 +1,8 @@
-// L2HC codec-object state: set the config blocks the stack reads to negotiate
-// and report the stream. The object itself is built and registered by the core.
-// The layout follows SSC/AAC-ELD; only the codec information (Huawei one-hot
-// rate mask, big-endian bitrate) is L2HC-specific.
+// 作者：LostMyMind
+// L2HC codec-object 状态：设置栈在协商和上报码流时读取的配置块。
+// 对象本身由核心层构造并注册。布局沿用 SSC/AAC-ELD；只有 codec 信息
+// （华为单热 rate 掩码、大端码率）是 L2HC 特有的。
+//
 
 #include "l2hc_codec_state.h"
 
@@ -15,9 +16,9 @@ using namespace port::codec_object;
 
 namespace {
 
-// Default sample-rate preference used when the framework requests no explicit
-// rate (same role as the author's SSC uhq_preferred). Java sets this from the
-// persisted setting; the framework's per-connection kUser request always wins.
+// 框架没有显式请求速率时使用的默认采样率偏好
+// （作用与原作者的 SSC uhq_preferred 相同）。Java 从持久化设置恢复它；
+// 框架每次连接的 kUser 请求始终优先。
 bool prefer_96k = false;
 
 void set_audio(void* object, size_t offset, uint32_t rates) {
@@ -50,34 +51,34 @@ uint8_t select_codec(void* object, const uint8_t* peer, bool is_capability,
                      uint8_t* selected) {
     uint8_t config[kInfoSize];
 
-    // Sample-rate selection mirrors the author's SSC UHQ hook
-    // (ssc_codec_state.cpp::select_ssc_codec): the framework writes the user's
-    // requested rate into kUser+8 when the developer-options sample-rate dropdown
-    // changes. An explicit 96 kHz request picks 96 kHz; an explicit 48 kHz request
-    // picks 48 kHz; when no rate is requested we fall back to the persisted
-    // preference. Keeping this in the negotiation path makes the system dropdown
+    // 采样率选择仿照原作者的 SSC UHQ hook
+    // （ssc_codec_state.cpp::select_ssc_codec）：当开发者选项采样率下拉变化时，
+    // 框架把用户请求的速率写进 kUser+8。显式 96 kHz 请求选 96 kHz；显式 48 kHz
+    // 请求选 48 kHz；没有请求时回退到持久化偏好。把判据放在协商路径里，
+    // 系统下拉与 L2HC 码流就会一起重协商，无需手动重连。
+    //
     // and the L2HC stream renegotiate together, with no manual reconnect.
     const bool prefer96 = prefer_96k_for(object);
     if (!make_config(peer, config, prefer96)) return is_capability ? kUnsupported : kBadCodec;
 
     Info chosen;
     if (!parse(config, &chosen)) return kUnsupported;
-    // The audio field rates use the stack's encoding; the CIE carries Huawei's
-    // one-hot mask. Translate the selected CIE rate to the field value.
+    // 音频字段的 rates 用栈的编码；CIE 里带的是华为单热掩码。
+    // 把选中的 CIE rate 翻译成字段值。
     uint32_t rates = 0;
     if (chosen.rate_mask & kRate48kMask) rates |= kRate48k;
     if (chosen.rate_mask & (kRate96kMask | kRate96kLegacyMask)) rates |= kRate96k;
     if (!rates) rates = kRate48k;
 
-    // A2DP vendor codec info handed to the stack needs the AVDTP service-capability
-    // framing: [0]=LOSC (number of CIE bytes), [1]=media type, then the 12-byte
-    // CIE from make_config(). Without the 2-byte prefix A2DP_VendorCodecGetCodecId
-    // reads [codec_info+7] (0x02,0x04 here) instead of the 0x4c37 codec id, so the
-    // stack cannot recognise L2HC and emits an empty MEDIA_CODEC in SET_CONFIGURATION.
-    // init_capability() already writes this exact framing for the local SEP.
+    // 交给栈的 A2DP vendor codec 信息需要 AVDTP service-capability  framing：
+    // [0]=LOSC（后面 CIE 的字节数），[1]=媒体类型，然后是 make_config() 的 12 字节 CIE。
+    // 没有这 2 字节前缀，A2DP_VendorCodecGetCodecId 会读到 [codec_info+7]
+    // （这里是 0x02、0x04），而不是 0x4c37 codec id，于是栈认不出 L2HC，
+    // 在 SET_CONFIGURATION 里发出空的 MEDIA_CODEC。
+    // init_capability() 已经为本地 SEP 写了完全相同的前缀。
     uint8_t framed[kInfoSize + 2] = {0};
-    framed[0] = 0x0c;   // LOSC: 12 CIE bytes follow
-    framed[1] = 0x00;   // media type: audio
+    framed[0] = 0x0c;   // LOSC：后面跟 12 字节 CIE
+    framed[1] = 0x00;   // 媒体类型：音频
     memcpy(framed + 2, config, kInfoSize);
     set_info(selected, framed, sizeof(framed));
     set_info(field(object, kOta), framed, sizeof(framed));

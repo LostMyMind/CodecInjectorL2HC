@@ -1,7 +1,8 @@
-// L2HC source encoder interface, in the shape of SSC's: a bind() that wraps
-// the vendor encoder and returns an EncoderInterface; init/cleanup/send_frames
-// accumulate PCM and enqueue packets. No stack internals are hooked here -- the
-// handshake lives in its own self-contained module, installed at plugin bind.
+// 作者：LostMyMind
+// L2HC 源编码器接口，形状仿照 SSC：一个 bind() 包装 vendor 编码器并返回
+// EncoderInterface；init/cleanup/send_frames 累积 PCM 并把包 enqueue。
+// 这里不挂钩任何栈内部逻辑 —— 握手在它自己的独立模块里，bind 时安装。
+//
 
 #include "l2hc_interface.h"
 
@@ -28,27 +29,27 @@ constexpr uint32_t kBits = 24;
 constexpr uint32_t kBytesPerSample = kBits / 8;
 constexpr uint32_t kIntervalMs = 10;
 
-// Bit rates in kbps. Ladder high -> low, mirroring the vendor reference port
-// that ran THIS earbud (0x4C37, peer bitrate mask 0x058) at 640 kbps stable for
-// ~12 min with zero tx failures. The old "640 ABORTs after 32 frames" note was
-// from before the framing/96k fixes; the 0x0160 on-wire CIE is a *capability*
-// declaration, not a lock on the actual rate, so the encoder rate can move
-// inside the ladder without renegotiating AVDTP.
-// Developer modes: 0 = adaptive (walk the ladder down on ACL congestion,
-// recover after a long clean window), 1/2/3 = fixed high/medium/low.
+// 码率（kbps）。阶梯从高到低，仿照在本副耳机上稳定跑过 ~12 分钟、零发包失败的
+// vendor 参考 port（0x4C37，对方码率掩码 0x058）的 640 kbps。旧的「640 会在 32 帧后 ABORT」
+// 是 framing/96k 修复之前的结论；线上的 0x0160 CIE 是*能力*
+// 声明，并不锁定实际码率，所以编码器速率可以在阶梯内变动而无需重协商 AVDTP。
+//
+// 开发者档位：0 = 自适应（遇 ACL 拥塞沿阶梯降档，长时间干净后恢复），
+// 1/2/3 = 固定高/中/低。
+//
 constexpr uint32_t kBitrateHigh = 640;
 constexpr uint32_t kBitrateMedium = 320;
 constexpr uint32_t kBitrateLow = 192;
 constexpr uint32_t kLadder[] = {kBitrateHigh, kBitrateMedium, kBitrateLow};
 constexpr uint32_t kLadderSize = sizeof(kLadder) / sizeof(kLadder[0]);
 
-// Adaptive (mode 0) tuning. The source writes one 10 ms frame per slot; a
-// failed AVDT_WriteReq means the ACL write path is congested. Step down quickly
-// on sustained failures, recover one rung only after a long clean stretch.
-constexpr uint32_t kAbrEvalMs = 1000;      // evaluate the failure delta once a second
-constexpr uint32_t kAbrDownFails = 3;      // >=3 failed writes in a window => step down
-constexpr uint32_t kAbrUpTicks = 30;       // 30 s with zero failures before a step up
-constexpr uint64_t kAbrCooldownUs = 60ULL * 1000 * 1000;  // 60 s after a down step
+// 自适应（档位 0）调参。源每 slot 写 10 ms 帧；一次 AVDT_WriteReq 失败
+// 意味着 ACL 写路径拥塞。持续失败就快速降档，长时间无失败才升一档。
+//
+constexpr uint32_t kAbrEvalMs = 1000;      // 每秒评估一次失败差值
+constexpr uint32_t kAbrDownFails = 3;      // 窗口内 >=3 次失败 => 降档
+constexpr uint32_t kAbrUpTicks = 30;       // 30 秒零失败才允许升档
+constexpr uint64_t kAbrCooldownUs = 60ULL * 1000 * 1000;  // 降档后 60 秒冷却
 
 uint32_t bitrate_for_mode(uint32_t mode) {
     switch (mode) {
@@ -56,13 +57,13 @@ uint32_t bitrate_for_mode(uint32_t mode) {
         case 2: return kBitrateMedium;
         case 3: return kBitrateLow;
         case 0:
-        default: return kLadder[0];  // adaptive starts at the top rung
+        default: return kLadder[0];  // 自适应从最高档起步
     }
 }
 
-// One 10 ms PCM block, packed 24-bit stereo. At 96 kHz that is 960*2*3 = 5760
-// bytes. kMaxFrameBytes bounds the *compressed* frame, not the raw PCM, so the
-// staging buffer is sized separately with headroom.
+// 一个 10 ms 的 PCM 块，packed 24-bit 立体声。96 kHz 下是 960*2*3 = 5760
+// 字节。kMaxFrameBytes 限制的是*压缩后*的帧，不是原始 PCM，
+// 所以暂存缓冲单独按余量分配。
 constexpr uint32_t kMaxPcmBytes = 960 * 2 * 3;
 alignas(8) uint8_t pcm[kMaxPcmBytes + 64];
 uint32_t pcm_fill;
@@ -75,18 +76,18 @@ uint32_t sample_rate;
 uint32_t frame_samples;
 uint32_t block_bytes;
 uint64_t previous_tick;
-uint64_t pacing_clock;      // monotonic send clock, independent of stack tick jitter
-uint32_t catchup_frames;    // diagnostic: frames emitted in catch-up ticks
+uint64_t pacing_clock;      // 单调发送时钟，不受栈 tick 抖动影响
+uint32_t catchup_frames;    // 诊断：在补帧 tick 里发出的帧数
 bool faulted;
-uint32_t quality_mode = 0;  // atomic: written from the control thread
-// Adaptive bitrate state (mode 0 only). active_bitrate is what the encoder is
-// actually running at and what current_bitrate_bps() reports.
-uint32_t active_bitrate = kBitrateHigh;  // atomic
-uint32_t ladder_index = 0;              // index into kLadder
-uint32_t abr_last_fail;                 // enqueue_fail() snapshot at last evaluation
-uint64_t abr_last_eval;                 // monotonic time of last evaluation
-uint32_t abr_clean_ticks;               // consecutive 1 s windows with no write failure
-uint64_t abr_last_down;                 // time of the last downward step
+uint32_t quality_mode = 0;  // 原子：由控制线程写
+// 自适应码率状态（仅档位 0）。active_bitrate 是编码器实际运行的速率，
+// 也是 current_bitrate_bps() 上报的值。
+uint32_t active_bitrate = kBitrateHigh;  // 原子
+uint32_t ladder_index = 0;              // kLadder 的索引
+uint32_t abr_last_fail;                 // 上次评估时的 enqueue_fail() 快照
+uint64_t abr_last_eval;                 // 上次评估的单调时间
+uint32_t abr_clean_ticks;               // 连续无写失败的 1 秒窗口数
+uint64_t abr_last_down;                 // 上次降档的时间
 
 uint64_t now_us() {
     timespec ts;
@@ -95,15 +96,15 @@ uint64_t now_us() {
            static_cast<uint64_t>(ts.tv_nsec) / 1000ULL;
 }
 
-// --- DIAGNOSTIC: inject a known nonzero PCM tone to localize the silence ---
-// The diagnostic served its purpose: field logs confirm the software session,
-// encoder, packetizer and AVDT write path all run (raw_fmq_read got==want==2880,
-// write_req a=1 b=0). The earbud then ABORTs the stream (avdt ErrorCode:1) after
-// ~32 frames of synthetic tone. Put the REAL FMQ PCM back on the wire so the
-// sink receives music instead of a 1 kHz test signal.
+// --- 诊断：注入已知的非零 PCM 音调来定位无声 ---
+// 这个诊断已完成使命：现场日志确认软件会话、编码器、packetizer 和 AVDT
+// 写路径都在跑（raw_fmq_read got==want==2880、write_req a=1 b=0）。
+// 随后耳机在约 32 帧合成音调后把码流 ABORT（avdt ErrorCode:1）。
+// 把真实的 FMQ PCM 放回线上，让对方收到音乐而不是 1 kHz 测试音。
+//
 constexpr bool kInjectTone = false;
-constexpr int32_t kToneAmplitude = 6000000;  // 24-bit signed peak ~8388607
-uint64_t tone_phase;                          // cumulative samples, keeps phase continuous
+constexpr int32_t kToneAmplitude = 6000000;  // 24-bit 有符号峰值约 8388607
+uint64_t tone_phase;                          // 累计采样数，保持相位连续
 uint32_t inject_logs;
 uint32_t raw_read_logs;
 
@@ -122,7 +123,7 @@ void fill_tone(uint8_t* dst, uint32_t frames, uint32_t rate) {
     }
     tone_phase += frames;
 }
-// --- end diagnostic ---
+// --- 诊断结束 ---
 
 void reset() {
     pcm_fill = 0;
@@ -137,12 +138,12 @@ void reset() {
     packets.reset();
 }
 
-// Applies a bitrate to the live encoder. Called from init(), from the ABR
-// tick, and from set_quality_mode(). Safe at any frame boundary: only the
-// compressed frame length changes; PCM block size and MTU stay fixed.
+// 把一个码率应用到活编码器。由 init()、ABR tick 和 set_quality_mode() 调用。
+// 在任何帧边界都安全：只有压缩帧长度变化，PCM 块大小和 MTU 不变。
+//
 void apply_bitrate(uint32_t kbps) {
-    // When set_quality_mode() runs before Bluetooth opens the vendor encoder,
-    // accept the value as the desired rate so init() can configure it later.
+    // 当 set_quality_mode() 在蓝牙打开 vendor 编码器之前运行时，
+    // 接受这个值作为期望速率，供 init() 稍后配置。
     bool ok = vendor_ready()
             ? vendor_configure(sample_rate, kBits, kChannels, frame_samples,
                                static_cast<int>(kbps))
@@ -151,8 +152,8 @@ void apply_bitrate(uint32_t kbps) {
     info("l2hc_bitrate", static_cast<int>(kbps), static_cast<int>(ladder_index));
 }
 
-// Adaptive mode (0): walk down the ladder when the ACL write path congests,
-// recover one rung only after a long clean stretch. Fixed modes are untouched.
+// 自适应模式（0）：ACL 写路径拥塞时沿阶梯降档，长时间干净才升一档。
+// 固定档位不受影响。
 void abr_evaluate(uint64_t now) {
     const uint32_t mode = __atomic_load_n(&quality_mode, __ATOMIC_RELAXED);
     if (mode != 0) return;
@@ -181,7 +182,7 @@ void abr_evaluate(uint64_t now) {
             apply_bitrate(kLadder[ladder_index]);
         }
     } else {
-        abr_clean_ticks = 0;  // a few failures: hold, neither up nor down
+        abr_clean_ticks = 0;  // 少量失败：保持，既不升也不降
     }
 }
 
@@ -194,19 +195,19 @@ void cleanup() {
 }
 
 uint32_t codec_rate(void* codec) {
-    // Read the one-hot rate mask from the parsed CIE, not from a fixed offset.
-    // select_codec() now stores the framed config ([0x0c][0x00][12-byte CIE]) in
-    // kOta so the stack emits a valid SET_CONFIGURATION; that shifts the CIE by
-    // two bytes, so a literal kOta[8] lands on the codec-id low byte (0x4c),
-    // whose 0x08 bit was misread as the legacy 96k mask -- configuring the
-    // encoder at 96 kHz while the on-wire config says 48 kHz. The sink then
-    // closes the stream ~4.5 s in. parse() scans for the 0xFF marker and works
-    // for both the framed and the bare 12-byte layout.
+    // 从解析出的 CIE 读单热 rate 掩码，而不是固定偏移。
+    // select_codec() 现在把带框的配置（[0x0c][0x00][12字节CIE]）存进
+    // kOta，让栈发出合法的 SET_CONFIGURATION；这会让 CIE 偏移 2 字节，
+    // 于是字面的 kOta[8] 落在 codec-id 低字节（0x4c）上，
+    // 它的 0x08 位被误读为 legacy 96k 掩码 —— 结果是编码器按 96 kHz 配置，
+    // 而线上配置写的是 48 kHz。对方随后在约 4.5 秒时关闭码流。
+    // parse() 会扫描 0xFF 标记，对带框和裸 12 字节布局都适用。
+    //
     if (!codec) return 48000;
     Info parsed;
     if (!parse(port::codec_object::field(codec, port::codec_object::kOta), &parsed))
         return 48000;
-    // Only a real 96k bit selects the 96k encoder; 48k is the default.
+    // 只有真正的 96k 位才选 96k 编码器；48k 是默认。
     return (parsed.rate_mask & (kRate96kMask | kRate96kLegacyMask)) ? 96000 : 48000;
 }
 
@@ -227,8 +228,8 @@ void init(const port::PeerParams* peer, void* codec, Read read, Enqueue write) {
     enqueue = write;
     packets = Packetizer(mtu, allocate, write);
     port::note_encoder_rate(sample_rate);
-    // Start each session at the mode's base rate; adaptive walks down from the
-    // top rung, fixed modes stay put.
+    // 每个会话从档位的基准速率起步；自适应沿最高档向下走，固定档原地不动。
+    //
     ladder_index = 0;
     __atomic_store_n(&active_bitrate, bitrate, __ATOMIC_RELAXED);
     reset();
@@ -239,56 +240,56 @@ uint64_t interval_ms() { return kIntervalMs; }
 int effective_frame_size() { return static_cast<int>(packets.capacity()); }
 
 void send_frames(uint64_t /*timestamp_us*/) {
-    // Pacing now uses a monotonic wall clock; the stack's timestamp argument
-    // is intentionally ignored because its 19 ms jitter caused the underruns.
+    // 现在按单调墙钟做 pacing；故意忽略栈的 timestamp 参数，
+    // 因为它 19 ms 的抖动会造成欠载。
     if (!vendor_ready() || !read_pcm || !enqueue || faulted) return;
     if (block_bytes == 0 || block_bytes > sizeof(pcm)) return;
 
-    // The Android 17 A2DP enqueue tick is NOT a stable 10 ms: measured on-device
-    // it runs at ~92/s with one 19 ms gap every ~13 ticks (logcat and btsnoop
-    // agree). Driving one frame per callback therefore produced ~92 frames/s,
-    // while RTP advanced 480 samples per frame -> ~44.7k samples/s against the
-    // sink's 48 kHz clock. That 7% deficit drains the earbud jitter buffer
-    // every few seconds (the audible "cut out every 4 s").
+    // Android 17 的 A2DP enqueue tick 并不是稳定的 10 ms：实测约 92 次/秒，
+    // 每约 13 个 tick 有一个 19 ms 的空档（logcat 与 btsnoop 一致）。
+    // 因此每次回调发一帧只会得到约 92 帧/秒，而 RTP 每帧推进 480 采样 ->
+    // 约 44.7k 采样/秒，低于对方的 48 kHz 时钟。
+    // 这 7% 的缺口每隔几秒就把耳机 jitter buffer 抽空
+    // （就是听到的「每 4 秒断一下」）。
     //
-    // Pace off a monotonic wall clock instead: on each callback emit as many
-    // frames as actually elapsed 10 ms slots. The stack skipped a read on the
-    // missed tick, so the FMQ has the extra PCM buffered -- read it and catch
-    // up. Since AudioTrack writes in real time, this converges to exactly
-    // 100 frames/s = 48 kHz without ever advancing RTP on un-emitted frames.
+    // 改成按单调墙钟 pacing：每次回调按实际经过的 10 ms slot 数发帧。
+    // 栈在漏掉的 tick 上没读，FMQ 里多缓冲的 PCM 正好拿来补上。
+    // 由于 AudioTrack 是实时写入，这会精确收敛到 100 帧/秒 = 48 kHz，
+    // 而且绝不会给没发出的音频推进 RTP。
+    //
     const uint64_t now = now_us();
     if (pacing_clock == 0) pacing_clock = now;
     uint64_t elapsed = now > pacing_clock ? now - pacing_clock : 0;
     const uint64_t slot = static_cast<uint64_t>(kIntervalMs) * 1000;
     uint32_t due = static_cast<uint32_t>(elapsed / slot);
-    // A long stall (AVRCP pause / codec restart) must not dump a burst of
-    // stale frames. Re-anchor to now and emit a single fresh frame instead.
+    // 长时间停顿（AVRCP 暂停 / codec 重启）不能一口气倒出一堆陈旧帧。
+    // 重新锚定到当前时刻，只发一帧新鲜帧。
     if (elapsed > 100 * 1000) {
         pacing_clock = now;
         due = 1;
     }
     if (due == 0) return;
-    if (due > 4) due = 4;  // bound catch-up work in one callback
+    if (due > 4) due = 4;  // 限制单次回调的补帧量
 
     uint32_t emitted = 0;
     for (uint32_t i = 0; i < due; ++i) {
         if (!kInjectTone && pcm_fill < block_bytes) {
             const uint32_t want = block_bytes - pcm_fill;
             const uint32_t got = read_pcm(pcm + pcm_fill, want);
-            if (got > want) {  // never trust a foreign callback's count
+            if (got > want) {  // 绝不信任外部回调返回的计数
                 faulted = true;
                 return;
             }
-            // DIAGNOSTIC: log the raw FMQ read once in a while to prove it is still zero.
+            // 诊断：偶尔记录一次原始 FMQ 读取，证明它仍为零。
             if (raw_read_logs++ < 4)
                 info("raw_fmq_read", static_cast<int>(got), static_cast<int>(want));
             pcm_fill += got;
-            if (pcm_fill < block_bytes) break;  // genuinely short: keep partial, no clock advance
+            if (pcm_fill < block_bytes) break;  // 真的短读：保留部分数据，不推进时钟
         }
 
         if (kInjectTone) {
-            // Override the whole block with a known 1 kHz tone, ignoring whatever
-            // the empty FMQ delivered. frame_samples per channel, 24-bit stereo.
+            // 用已知的 1 kHz 音调覆盖整个块，忽略空 FMQ 送来的内容。
+            // 每声道 frame_samples 个采样，24-bit 立体声。
             fill_tone(pcm, frame_samples, sample_rate);
             pcm_fill = 0;
             if (inject_logs++ < 4)
@@ -311,18 +312,18 @@ void send_frames(uint64_t /*timestamp_us*/) {
         ++emitted;
     }
 
-    // Advance by what we actually put on the wire. If a PCM short read stopped
-    // us early, pacing_clock lags and the next callback catches up -- RTP time
-    // is never credited for audio that was not emitted.
+    // 按实际上线的帧数推进。如果 PCM 短读让我们提前停下，
+    // pacing_clock 会滞后，下次回调补上 —— RTP 时间绝不会记到未发出的音频上。
+    //
     if (emitted) {
         pacing_clock += static_cast<uint64_t>(emitted) * slot;
         catchup_frames += (emitted - 1);
-        // Periodic pacing telemetry: a healthy stream keeps catchup near zero
-        // after it has converged; a big number means the stack is still
-        // skipping ticks and catch-up is doing its job.
+        // 周期性 pacing 遥测：健康流收敛后 catchup 应接近零；
+        // 数值很大说明栈仍在跳 tick，补帧正在起作用。
+        //
         if ((raw_read_logs & 0x3ff) == 0)
             info("pacing", static_cast<int>(emitted), static_cast<int>(catchup_frames));
-        // Adaptive bitrate only reacts while audio is actually flowing.
+        // 自适应码率只在音频真正流动时起作用。
         abr_evaluate(now);
     }
 }
@@ -339,9 +340,9 @@ const port::EncoderInterface kInterface{
 void set_quality_mode(uint32_t mode) {
     const uint32_t safe = mode <= 3 ? mode : 0U;
     __atomic_store_n(&quality_mode, safe, __ATOMIC_RELAXED);
-    // A developer-options change should be audible without a reconnect when a
-    // stream is already live. Reset the adaptive state and apply the new base
-    // rate immediately; init() re-applies it on the next session as well.
+    // 当流正在播放时，开发者选项的改动应当无需重连就能听到。
+    // 重置自适应状态并立即应用新的基准速率；下次会话 init() 也会重新应用。
+    //
     ladder_index = 0;
     abr_clean_ticks = 0;
     abr_last_down = 0;

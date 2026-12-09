@@ -1,10 +1,11 @@
-// Huawei L2HC as a core codec plugin: codec information and negotiation in
-// l2hc_codec_info / l2hc_codec_state, and Huawei's own encoder loaded from
-// libl2hcV2.so at bind time (l2hc_vendor / l2hc_interface / l2hc_packet).
+// 作者：LostMyMind
+// 华为 L2HC 作为核心 codec 插件：codec 信息与协商在
+// l2hc_codec_info / l2hc_codec_state 里，华为自家的编码器在 bind 时从
+// libl2hcV2.so 加载（l2hc_vendor / l2hc_interface / l2hc_packet）。
 //
-// The bitstream is byte-identical to a Huawei phone's, because the encoder is
-// the same proprietary library. Packets go through the stack's native enqueue
-// callback (no direct transmit): the stack builds the RTP header and drives
+// 码流与华为手机逐字节一致，因为用的是同一个私有库。包走栈的原生
+// enqueue 回调（不直连发送）：RTP 头由栈构建、AVDT 由栈驱动，
+// 这正是链路状态机能保持完好的原因。
 // AVDTP, which is what keeps the link state machine intact.
 
 #include "l2hc_codec.h"
@@ -24,10 +25,10 @@ namespace {
 port::EncoderInterface observed_encoder{};
 
 bool bind_encoder(const port::StackApi& stack) {
-    // Install the Hiecho audio-SDP handshake before negotiation. The earbud
-    // only declares L2HC in GET_CAPABILITIES after this exchange; without it
-    // the codec would register but never be selected (peer offers AAC only).
-    // Failure is non-fatal: the codec still binds.
+    // 在协商前装好 Hiecho audio-SDP 握手。耳机只有在这次交换后才在
+    // GET_CAPABILITIES 里声明 L2HC；没有它，codec 虽能注册却永远不会被选中
+    // （对方只提供 AAC）。失败不致命：codec 照样 bind。
+    // 失败不致命：codec 照样 bind。
     echo::install(stack);
 
     const port::EncoderInterface* encoder = bind(stack);
@@ -43,50 +44,50 @@ bool bind_encoder(const port::StackApi& stack) {
 bool source_valid(const uint8_t* codec) { return supports_profile(codec); }
 
 bool init_capability(uint8_t* capability) {
-    // The stack hands over the raw SEP capability buffer and does not add the
-    // A2DP Media Codec IE header for a vendor codec -- that is the plugin's job.
-    // A captured SEP element reads
+    // 栈把原始 SEP capability 缓冲区交给插件，对 vendor codec 不会自动加上
+    // A2DP Media Codec IE 头 —— 这得由插件自己做。抓到的 SEP 元素是
+    //
     //   0C 00 | FF 7D 02 00 00 37 4C 02 10 01 60
-    //   LOSC   media  codec-specific (12 bytes)
-    // Writing only the 12 codec bytes left the element two bytes short, so the
-    // sink parsed the codec block at the wrong offset: SET_CONFIGURATION still
-    // succeeded (that CIE is built by make_config, which the stack frames
+    //   LOSC   media  codec-specific（12 字节）
+    // 只写 12 个 codec 字节会让元素少 2 字节，对方按错误偏移解析 codec 块：
+    // SET_CONFIGURATION 仍能成功（那个 CIE 由 make_config 构造、栈会正确加框），
+    // 但通告出去的 SEP 与实际配置对不上。
     // correctly) but the advertised SEP never matched what was configured.
-    capability[0] = 0x0c;  // LOSC: number of bytes that follow
-    capability[1] = 0x00;  // Media Type: audio
-    // The stack sends this SEP block verbatim as SET_CONFIGURATION. It must be
-    // a valid chosen config, not the capability placeholder (rate 0x08,
-    // bitrate 0) that made the sink ABORT ~32 frames into the stream. The
-    // audible capture on this earbud uses rate 0x04 (48 kHz) / 0x0160.
+    capability[0] = 0x0c;  // LOSC：后面跟随的字节数
+    capability[1] = 0x00;  // 媒体类型：音频
+    // 栈把这个 SEP 块原样当作 SET_CONFIGURATION 发出。它必须是合法已选配置，
+    // 不能是那个让对方在开流约 32 帧后 ABORT 的 capability 占位符
+    // （rate 0x08、bitrate 0）。这副耳机有声抓包用的是 rate 0x04（48 kHz）/ 0x0160。
+    //
     make_config_cie(capability + 2);
     return true;
 }
 
 const port::EncoderInterface* get_encoder() { return &observed_encoder; }
 
-// No-op. The packetizer now writes the full legacy layout itself:
-//   [RTP headroom 12][payload header 1][codec frame]
-// with BT_HDR.offset already including the payload header. On this ROM the
-// generic build-header hook ran before the RTP bytes were written, so the
-// `frames` byte it inserted was overwritten / landed at 0 on the air. The
-// legacy port writes 0x01 for the first fragment and 0x00 for continuations
-// directly in the packet buffer, which is what the sink expects.
+// 空操作。packetizer 现在自己写完整的 legacy 布局：
+//   [RTP 预留 12][payload 头 1][codec 帧]
+// 且 BT_HDR.offset 已含 payload 头。在这版 ROM 上，通用 build-header 回调
+// 在 RTP 字节写入之前就跑了，所以它插的 `frames` 字节被覆盖 / 在空中落为 0。
+// legacy port 直接在包缓冲里写：首分片 0x01、续片 0x00，这正是对方期望的。
+//
+// 这正是对方期望的。
 bool build_header(const uint8_t*, port::BtHdr* packet, uint16_t) {
     return packet != nullptr;
 }
 
-// L2HC timestamps are read from the 4-byte field at the packet data head, which
-// the packetizer fills with the running frame timestamp.
+// L2HC 时间戳从包数据头部的 4 字节字段读取，packetizer 用递增的帧时间戳填充它。
+//
 bool packet_timestamp(const uint8_t*, const uint8_t* data, uint32_t* timestamp) {
     memcpy(timestamp, data, sizeof(*timestamp));
     return true;
 }
 
-// CodecPlugin::make_config adapter. The core hands us the live A2dpCodecConfig
-// object; prefer_96k_for() reads the framework's requested sample rate from it
-// (the developer-options "Bluetooth audio sample rate" dropdown writes kUser+8),
-// using the same decision as select_codec() so the chosen CIE and the on-wire
-// SET_CONFIGURATION always agree.
+// CodecPlugin::make_config 适配器。核心把活的 A2dpCodecConfig 对象交给我们；
+// prefer_96k_for() 从中读取框架请求的采样率（开发者选项「蓝牙音频采样率」
+// 下拉会把值写进 kUser+8），判据与 select_codec() 完全一致，
+// 保证选中的 CIE 和线上 SET_CONFIGURATION 永远一致。
+//
 bool make_config_adapter(const void* codec, const uint8_t* peer, uint8_t* result) {
     return make_config(peer, result, prefer_96k_for(codec));
 }
@@ -95,7 +96,7 @@ const port::CodecPlugin kPlugin{
     "L2HC",
     kIndex,
     UINT64_C(0x0000004c37027dff),  // 0xff | vendor << 8 | codec << 24
-    1200000,  // prefer L2HC over the legacy codecs when the peer offers it
+    1200000,  // 对方提供 L2HC 时，优先级高于旧 codec
     make_codec_table,
     bind_encoder,
     is_l2hc,

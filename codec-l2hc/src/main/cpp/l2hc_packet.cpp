@@ -1,3 +1,4 @@
+// 作者：LostMyMind
 #include "l2hc_packet.h"
 
 #include <string.h>
@@ -6,10 +7,10 @@ namespace l2hc {
 
 Packetizer::Packetizer(uint16_t mtu, Allocate allocate, Enqueue enqueue)
     : allocate_(allocate), enqueue_(enqueue) {
-    // Keep 12 bytes of headroom for the stack's own RTP header (the AVDTP media
-    // path writes it) plus the one-byte L2HC payload header we stage ourselves.
-    // We must NOT write an RTP header into the sent payload: the stack already
-    // prepends one, and two RTP headers make the sink ABORT ~32 frames in.
+    // 预留 12 字节给栈自己的 RTP 头（AVDTP media 路径会写），
+    // 再加上我们自己 stage 的 1 字节 L2HC payload 头。
+    // 绝不能把 RTP 头写进发出的 payload：栈已经加了一个，
+    // 两个 RTP 头会让对方在约 32 帧后 ABORT。
     const size_t reserve = kRtpHeaderSize + kPayloadHeaderSize;
     size_t limit = mtu > reserve ? mtu - reserve : 128;
     if (limit > kMaxFrameBytes) limit = kMaxFrameBytes;
@@ -27,18 +28,18 @@ bool Packetizer::emit(const uint8_t* frame, size_t size, uint32_t pcm_bytes,
         auto* packet = static_cast<BtHdr*>(allocate_(kBufferBytes));
         if (!packet) return false;
         memset(packet, 0, sizeof(BtHdr) + kMediaOffset);
-        // Sent payload is only the one-byte L2HC header + frame. The AVDTP media
-        // path prepends the 12-byte RTP header into the reserved headroom; the
-        // legacy port does the same (pump_strip_rtp). Writing RTP here too puts
-        // two 80 60 headers on the wire and the sink ABORTs after ~32 frames.
+        // 发出的 payload 只有 1 字节 L2HC 头 + 帧数据。AVDTP media 路径
+        // 把 12 字节 RTP 头写进预留区；legacy port 也是这么做的
+        // （pump_strip_rtp）。这里若再写 RTP，空中会出现两个 80 60 头，
+        // 对方在约 32 帧后 ABORT。
         packet->len = static_cast<uint16_t>(kPayloadHeaderSize + chunk);
         packet->offset = kMediaOffset;
         packet->layer_specific = 0;
         auto* data = reinterpret_cast<uint8_t*>(packet + 1);
-        // A2DP_GetPacketTimestamp reads the timestamp from the packet head.
+        // A2DP_GetPacketTimestamp 从包头部读时间戳。
         memcpy(data, &timestamp_, sizeof(timestamp_));
-        // One-byte L2HC payload header at the start of the staged payload:
-        // 0x01 first fragment, 0x00 continuation.
+        // staged payload 开头的 1 字节 L2HC payload 头：
+        // 首分片 0x01，续片 0x00。
         uint8_t* payload = data + kMediaOffset;
         payload[0] = first_fragment ? 0x01 : 0x00;
         memcpy(payload + kPayloadHeaderSize, frame + offset, chunk);

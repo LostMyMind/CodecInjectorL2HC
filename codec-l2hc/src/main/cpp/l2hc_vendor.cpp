@@ -1,3 +1,4 @@
+// 作者：LostMyMind
 #include "l2hc_vendor.h"
 
 #include <dlfcn.h>
@@ -23,9 +24,9 @@ ParamFn set_param = nullptr;
 Apply apply = nullptr;
 VendorParams current{};
 
-// The module has no root boot script (unlike the standalone port). Ship the
-// so in the APK's jniLibs and find it from the loaded module's own directory,
-// then fall back to the system paths Huawei uses / the standalone port used.
+// 本模块没有 root boot 脚本（与独立 port 不同）。把
+// so 打进 APK 的 jniLibs，从已加载模块自身的目录找它，
+// 再回退到华为系统路径 / 独立 port 用过的路径。
 const char* const kFallbackPaths[] = {
     "/system/lib64/libl2hcV2.so",
     "/data/misc/bluetooth/libl2hcV2.so",
@@ -34,8 +35,8 @@ const char* const kFallbackPaths[] = {
     "/data/local/tmp/libl2hcV2.so",
 };
 
-// dladdr on a function in this .so gives the exact path the loader used;
-// replace the trailing "libcodecinjector.so" with "libl2hcV2.so".
+// 对本 .so 里某个函数做 dladdr 能拿到加载器用的确切路径；
+// 把末尾的 "libcodecinjector.so" 换成 "libl2hcV2.so"。
 bool sibling_path(char* out, size_t capacity) {
     Dl_info info_entry{};
     if (!dladdr(reinterpret_cast<void*>(&vendor_open), &info_entry) || !info_entry.dli_fname)

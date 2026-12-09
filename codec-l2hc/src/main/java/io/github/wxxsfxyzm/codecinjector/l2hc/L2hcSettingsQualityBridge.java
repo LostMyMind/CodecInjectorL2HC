@@ -1,3 +1,4 @@
+// 作者：LostMyMind
 package io.github.wxxsfxyzm.codecinjector.l2hc;
 
 import android.app.BroadcastOptions;
@@ -15,9 +16,9 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 
 /**
- * "L2HC playback quality" in developer options, next to the other codecs' quality entries. The
- * choice reaches the Bluetooth process by broadcast and only changes the encoder bitrate; it never
- * renegotiates the codec. Like the other codecs' settings it is adaptive again on every connection.
+ * 开发者选项里的「L2HC 播放质量」，与其它 codec 的质量项并列。选择通过广播
+ * 传到蓝牙进程，只改编码器码率；绝不重协商 codec。与其它 codec 的设置一样，
+ * 每次连接都恢复为自适应。
  */
 final class L2hcSettingsQualityBridge {
     static final String ACTION_SET = "io.github.wxxsfxyzm.codecinjector.action.L2HC_QUALITY_SET";
@@ -73,9 +74,9 @@ final class L2hcSettingsQualityBridge {
     }
 
     private static void schedule(Object screen, ClassLoader loader, int attempt) {
-        // The SSC quality bridge installs first (SscFeature precedes L2hcFeature in the feature
-        // list) and uses postDelayed(0). Delay our first attempt by one loop turn so SSC has
-        // already found its anchor and computed its order; we then read that order below.
+        // SSC 质量桥先安装（features 列表里 SscFeature 在 L2hcFeature 之前），
+        // 且用 postDelayed(0)。把首次尝试延后一个 loop 轮次，让 SSC 先
+        // 找到锚点并算好 order；随后在下方读取它的 order。
         new Handler(Looper.getMainLooper()).postDelayed(() -> {
             try {
                 ensure(screen, loader);
@@ -92,11 +93,11 @@ final class L2hcSettingsQualityBridge {
         Context context = (Context) screen.getClass().getMethod("getContext").invoke(screen);
         registerReceiver(context);
 
-        // The author's SSC bridge renumbers the whole category with setOrder(i*2) and places
-        // itself at ldacIndex*2+1. Copying that here made two bridges fight over the same order
-        // space: whoever ran last overwrote the other's order and pushed L2HC to the top.
-        // Instead, anchor to the SSC preference's already-computed order and sit right after it.
-        // We never touch a sibling's order. SSC is inserted first (see schedule's delay).
+        // 原作者的 SSC 桥用 setOrder(i*2) 重排整个 category，并把自身放在
+        // ldacIndex*2+1。照搬到这里会让两个桥争用同一个 order 空间：
+        // 后执行的会覆盖对方的 order，把 L2HC 顶到顶部。改为以 SSC 项
+        // 已算好的 order 为锚点，紧跟其后。我们从不改动任何兄弟项的 order。
+        // SSC 先插入（见 schedule 的延时）。
         Object ssc = find.invoke(screen, SSC_KEY);
         Object ldac = find.invoke(screen, LDAC_KEY);
         Object group = find.invoke(screen, CATEGORY_KEY);
@@ -106,8 +107,8 @@ final class L2hcSettingsQualityBridge {
         int order = ((Number) anchor.getClass().getMethod("getOrder").invoke(anchor)).intValue() + 1;
 
         if (existing != null) {
-            // An older build may have left us at the top with a stale order. Re-anchor every
-            // time the screen is rebuilt so the position self-heals after an OTA install.
+            // 旧版本可能把我们留在顶部并留下过期 order。每次页面重建都
+            // 重新锚定，让 OTA 升级后的位置自愈。
             existing.getClass().getMethod("setOrder", int.class).invoke(existing, order);
             bind(existing, loader);
             return;
@@ -178,10 +179,10 @@ final class L2hcSettingsQualityBridge {
     }
 
     private static CharSequence[] entries() {
-        // Keep labels in sync with l2hc_interface.cpp::bitrate_for_mode(). Wording follows the
-        // stock LDAC playback-quality entry (自适应比特率 / 偏重音频质量 / 兼顾 / 偏重连接).
-        // Ladder is 640/320/192 kbps; mode 0 is a real adaptive bitrate that starts at the top
-        // rung and steps down on ACL congestion, recovering after a long clean stretch.
+        // 文案与 l2hc_interface.cpp::bitrate_for_mode() 保持同步。措辞沿用
+        // 系统 LDAC 播放质量项的句式（自适应比特率 / 偏重音频质量 / 兼顾 / 偏重连接）。
+        // 阶梯是 640/320/192 kbps；档位 0 是真自适应，从最高档起步，
+        // 遇 ACL 拥塞降档，长时间干净后恢复。
         return new CharSequence[] {
                 "尽可能提供更佳音质（自适应比特率）",
                 "偏重音频质量（640kbps）",

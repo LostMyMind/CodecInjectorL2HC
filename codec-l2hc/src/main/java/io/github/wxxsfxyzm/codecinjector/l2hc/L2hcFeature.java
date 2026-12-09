@@ -1,3 +1,4 @@
+// 作者：LostMyMind
 package io.github.wxxsfxyzm.codecinjector.l2hc;
 
 import android.app.BroadcastOptions;
@@ -21,26 +22,26 @@ import io.github.wxxsfxyzm.codecinjector.core.CodecInfo;
 import io.github.wxxsfxyzm.codecinjector.core.PortRuntime;
 
 /**
- * Huawei L2HC: the codec itself is native (codec type, Settings codec list and label come from the
- * core). This feature adds the L2HC playback-quality setting in developer options and carries the
- * choice to the native encoder. No companion app, head tracking or per-device switches are needed.
+ * 华为 L2HC：codec 本身是 native 的（codec 类型、Settings 里的 codec 列表和标签都来自
+ * 核心层）。本 feature 在开发者选项里增加 L2HC 播放质量设置，并把选择传给 native
+ * 编码器。不需要配套 App、头部追踪或按设备开关。
  */
 public final class L2hcFeature implements CodecFeature {
-    // 16 is a free UNKNOWN source slot; 5 is LC3, 19=LHDC V5, 20=MIHC, 21..29=sink.
+    // 16 是空闲的 UNKNOWN 源槽；5 是 LC3，19=LHDC V5，20=MIHC，21..29 是 sink。
     static final CodecInfo CODEC = new CodecInfo(16, 0x0000004c37027dffL, "L2HC");
     private static final String TAG = "CodecInjector";
     private static volatile int qualityMode;
-    // The author's SSC/AELD features persist their per-codec controls in device-protected
-    // storage via Prefs, so a Bluetooth-process restart does not lose the user's choice. L2HC's
-    // bitrate mode used to be memory-only and reverted to 0 on every registerQuality() call,
-    // which made the developer-options switch look dead after a process kill. Use the same
-    // mechanism here; still no Settings.Global dependency and no codec renegotiation.
+    // 原作者的 SSC/AELD feature 通过 Prefs 把各自的 per-codec 控制持久化在
+    // device-protected 存储里，这样蓝牙进程重启不会丢掉用户选择。L2HC 的
+    // 码率档位以前只在内存里，每次 registerQuality() 都回退到 0，
+    // 导致进程被杀后开发者选项里的开关看起来失效。这里用同样的机制；
+    // 依旧不依赖 Settings.Global，也不重协商 codec。
     private static final String PREFS_NAME = "codecinjector_l2hc";
     private static final String PREFS_FORMER = "l2hc_port";
     private static final String PREF_QUALITY = "quality_mode";
-    // Fallback sample rate when the framework requests no explicit rate. The
-    // developer-options "Bluetooth audio sample rate" dropdown is the primary
-    // control: the stack writes its choice into the codec object and native reads
+    // 框架没有显式请求速率时的兜底采样率。开发者选项的
+    // 「蓝牙音频采样率」下拉才是主控制：栈把选择写进 codec 对象，native 读取
+    // 它（仿照原作者的 SSC UHQ hook）。这里只决定默认值。
     // it (mirroring the author's SSC UHQ hook). This only decides the default.
     private static final String PREF_RATE_96K = "rate_96k";
 
@@ -62,34 +63,34 @@ public final class L2hcFeature implements CodecFeature {
 
     @Override public void onBluetooth(BluetoothHost host) {
         registerQuality(host);
-        // Minimal change: deterministically pick L2HC on each connection. The ROM usually
-        // selects it anyway (highest priority), but Echo1 timing can jitter and leave the
-        // peer offering AAC only (selectable= AAC). auto_select is a safe backstop: it acts
-        // only when L2HC is in the selectable list and uses the standard preference API.
-        // IMPORTANT: do NOT re-enable L2hcOutputFix -- its reconnect tears down the healthy
-        // AVDTP link and was proven to be the CID 0x0001 / fall-back-to-AAC culprit.
+        // 最小改动：每次连接确定性地选中 L2HC。ROM 通常会自己选它（优先级最高），
+        // 但 Echo1 时序可能抖动，导致对方只提供 AAC（selectable= AAC）。
+        // auto_select 是安全兜底：只在 L2HC 已在 selectable 列表里时才动作，
+        // 且使用标准的 preference API。重要：绝不要重新启用 L2hcOutputFix ——
+        // 它的重连会拆掉健康的 AVDTP 链路，已被证实是 CID 0x0001 / 回落到 AAC
+        // 的元凶。
         registerAutoSelect(host);
     }
 
     /**
-     * Deterministically select L2HC after each connection as a backstop for Echo1 timing jitter.
-     * Uses the standard setCodecConfigPreference API and only acts when L2HC is ALREADY selectable,
-     * so it is a no-op when the peer never offers L2HC. Does NOT reconnect: reconnect was proven
-     * to break the AVDTP link.
+     * 每次连接后确定性地选中 L2HC，作为 Echo1 时序抖动的兜底。使用标准
+     * setCodecConfigPreference API，且只在 L2HC 已经可选时才动作，所以对方从不提供
+     * L2HC 时它是空操作。不重连：重连已被证实会破坏 AVDTP 链路。
      *
-     * Two triggers, because a cold start is a race: the ROM picks AAC in the Connecting instant
-     * when selectable contains only AAC, and L2HC appears in selectable only after the Echo1
-     * exchange finishes a few hundred ms later. (1) The codec-status callback reacts immediately
-     * to each negotiation update. (2) A connection-time backstop actively re-queries codecStatus a
-     * few times after CONNECTED, so a late-arriving L2HC capability is never missed even if no
-     * further callback fires. Every check re-reads the LIVE status instead of trusting a possibly
-     * stale callback snapshot. A short per-device cooldown stops callback storms from looping.
+     * 需要两个触发器，因为冷启动是一场竞态：ROM 在 Connecting 那一刻选中 AAC，
+     * 那时 selectable 只有 AAC；L2HC 要到几百毫秒后 Echo1 交换完成才出现。
+     * (1) codec-status 回调对每次协商更新立即反应。
+     * (2) 连接时的兜底在 CONNECTED 后主动重查几次 codecStatus，这样即使
+     *     之后没有回调，迟到的 L2HC 能力也不会被漏掉。每次检查都重新读取
+     *     *实时*状态，而不是信任可能过期的回调快照。
+     *     每设备短冷却避免回调风暴形成循环。
+     *
      */
     private static void registerAutoSelect(BluetoothHost host) {
         Map<String, Long> lastSelect = new ConcurrentHashMap<>();
         int[] checks = {0};
 
-        // trySelect re-reads the live status so it can be called from both triggers safely.
+        // trySelect 重新读取实时状态，因此两个触发器都能安全地调用它。
         class Selector {
             void trySelect(BluetoothDevice device, String reason) {
                 if (device == null) return;
@@ -123,14 +124,14 @@ public final class L2hcFeature implements CodecFeature {
         }
         final Selector selector = new Selector();
 
-        // (1) Immediate reaction to any codec-configuration change.
+        // (1) 对任何 codec 配置变化立即反应。
         host.addCodecListener((device, status) -> {
             if (status == null) return;
             selector.trySelect(device, "codec_cb");
         });
 
-        // (2) Cold-start backstop: after CONNECTED, Echo1 needs a few hundred ms to make the
-        // earbud report L2HC. Poll a few times so the late capability is always acted upon.
+        // (2) 冷启动兜底：CONNECTED 后 Echo1 需要几百毫秒才能让
+        //     耳机上报 L2HC。轮询几次，确保迟到的能力一定被处理。
         host.addConnectionListener((device, state) -> {
             if (device == null || state != BluetoothProfile.STATE_CONNECTED) return;
             for (final int delay : new int[]{500, 1500, 3500}) {
@@ -157,7 +158,7 @@ public final class L2hcFeature implements CodecFeature {
         return false;
     }
 
-    /** The stack refuses a preference until the mandatory SBC codec is selectable. */
+    /** 在强制的 SBC codec 变为可选之前，栈会拒绝 preference。 */
     private static boolean hasMandatory(BluetoothCodecStatus status) {
         for (BluetoothCodecConfig candidate : status.getCodecsSelectableCapabilities()) {
             if (candidate.getCodecType() == BluetoothCodecConfig.SOURCE_CODEC_TYPE_SBC) return true;
@@ -165,7 +166,7 @@ public final class L2hcFeature implements CodecFeature {
         return false;
     }
 
-    /** Bitrate mode chosen in developer options; persisted so it survives process restarts. */
+    /** 在开发者选项里选中的码率档位；持久化以便进程重启后保留。 */
     private static void setQualityMode(Context context, int mode, SharedPreferences prefs) {
         qualityMode = mode >= 0 && mode <= 3 ? mode : 0;
         L2hcNative.nativeSetQualityMode(qualityMode);
@@ -180,20 +181,20 @@ public final class L2hcFeature implements CodecFeature {
     }
 
     private static void registerQuality(BluetoothHost host) {
-        // The Echo1 audio-SDP handshake is on by default: without it the earbud
-        // never offers L2HC and negotiation falls back to AAC.
+        // Echo1 audio-SDP 握手默认开启：没有它耳机永远不会提供 L2HC，
+        // 协商就回落到 AAC。
         L2hcNative.nativeSetEchoEnabled(true);
-        // Author-style persistence (same Prefs/device-protected storage as SSC UHQ and AELD):
-        // restore the last chosen bitrate mode instead of forcing 0 on every Bluetooth restart.
+        // 原作者风格的持久化（与 SSC UHQ、AELD 用同样的 Prefs/device-protected
+        // 存储）：恢复上次选中的码率档位，而不是每次蓝牙重启都强制为 0。
         SharedPreferences prefs = io.github.wxxsfxyzm.codecinjector.core.Prefs.open(
                 host.context.createDeviceProtectedStorageContext(), PREFS_NAME, PREFS_FORMER);
         int saved = prefs.getInt(PREF_QUALITY, 0);
         qualityMode = saved >= 0 && saved <= 3 ? saved : 0;
         L2hcNative.nativeSetQualityMode(qualityMode);
         log("stage=l2hc_quality restored=" + qualityMode);
-        // Fallback sample-rate preference (48 kHz default). The system dropdown's
-        // per-connection request wins in native, so this only applies when the
-        // framework asks for no explicit rate.
+        // 兜底采样率偏好（默认 48 kHz）。系统下拉的每连接请求在 native 层
+        // 优先，所以本值只在框架
+        // 没有显式请求速率时生效。
         boolean rate96 = prefs.getBoolean(PREF_RATE_96K, false);
         L2hcNative.nativeSetRate96k(rate96);
         log("stage=l2hc_rate restored_96k=" + rate96);

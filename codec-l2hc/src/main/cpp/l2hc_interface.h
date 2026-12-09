@@ -1,24 +1,25 @@
+// 作者：LostMyMind
 #pragma once
 
-// Serialized L2HC source session: accumulates the stack's packed 24-bit PCM
-// into encoder blocks, drives Huawei's libl2hcV2 encoder, and hands each frame
-// to the stack's enqueue callback through the L2HC packetizer. One plugin-wide
-// session, like SSC and AAC-ELD (the stack runs one source encoder at a time).
+// 序列化后的 L2HC 源会话：把栈给的 packed 24-bit PCM 累积成编码块，
+// 驱动华为的 libl2hcV2 编码器，并通过 L2HC packetizer 把每帧交给栈的
+// enqueue 回调。全插件共用一个会话，和 SSC、AAC-ELD 一样
+// （栈同一时刻只跑一个源编码器）。
 
 #include "a2dp_types.h"
 #include "codec_plugin.h"
 
 namespace l2hc {
 
-// Binds the vendor encoder and returns the eight-slot interface the stack uses.
-// Returns nullptr when libl2hcV2.so or its entry points are unavailable.
+// 绑定 vendor 编码器，返回栈使用的八槽接口。
+// 当 libl2hcV2.so 或其入口点不可用时返回 nullptr。
 const port::EncoderInterface* bind(const port::StackApi& stack);
 
-// Bitrate mode from developer options: 0 adaptive (start at 640 kbps, step
-// down on ACL congestion), 1/2/3 fixed 640/320/192 kbps. Applies immediately
-// to a live stream and at the next encoder init.
+// 来自开发者选项的码率档位：0 自适应（从 640 kbps 起，遇 ACL 拥塞降档），
+// 1/2/3 固定 640/320/192 kbps。对正在播放的流立即生效，下次编码器初始化也生效。
+// 下次编码器初始化时也生效。
 void set_quality_mode(uint32_t mode);
-// Current bitrate in bps, reported by the codec table.
+// 当前码率（bps），由 codec table 上报。
 int32_t current_bitrate_bps();
 
 }  // namespace l2hc

@@ -1,3 +1,4 @@
+// 作者：LostMyMind
 #include "l2c_echo_protocol.h"
 
 #include <string.h>
@@ -17,7 +18,7 @@ void echo1_defaults(Echo1* out) {
 
 int echo1_pack(const Echo1& in, uint8_t out[kEcho1Len]) {
     if (!out) return -1;
-    out[0] = 0;  // reserved
+    out[0] = 0;  // 保留
     out[1] = in.mode;
     out[2] = static_cast<uint8_t>(in.profiles);
     out[3] = static_cast<uint8_t>(in.profiles >> 8);
@@ -90,7 +91,7 @@ int build_echo1_response(const uint8_t* request, size_t len, const Echo1& echo,
                          uint8_t* out, size_t cap) {
     constexpr size_t kLen = kFrameHeader + kEcho1TlvLen + 2;
     if (!request || !out || cap < kLen || len < kFrameHeader + 2) return -1;
-    // svc/cmd are echoed from the request; magic is flipped.
+    // svc/cmd 照抄请求里的值；magic 取反。
     out[0] = kRspMagic;
     out[1] = request[1];
     out[2] = request[2];
@@ -141,16 +142,16 @@ int audio_cap_flatten(const uint8_t* tlv, size_t len, uint8_t out[13]) {
         const uint8_t* v = tlv + off + kTlvHeader;
         if (off + kTlvHeader + vl > len) return -1;
         switch (type) {
-            case 1:  // value, u32 LE
+            case 1:  // value，u32 小端
                 if (vl == 4) { memcpy(tmp, v, 4); got |= 0x1; }
                 break;
-            case 2:  // absolute volume, 1 byte
+            case 2:  // 绝对音量，1 字节
                 if (vl == 1) { tmp[4] = v[0]; got |= 0x2; }
                 break;
-            case 3:  // join latency, u16 LE
+            case 3:  // join 时延，u16 小端
                 if (vl == 2) { tmp[5] = v[0]; tmp[6] = v[1]; got |= 0x4; }
                 break;
-            case 4:  // music / HWA / other latencies, u16 LE x3
+            case 4:  // music / HWA / other 时延，u16 小端 x3
                 if (vl == 6) { memcpy(tmp + 7, v, 6); got |= 0x8; }
                 break;
             default:
@@ -158,7 +159,7 @@ int audio_cap_flatten(const uint8_t* tlv, size_t len, uint8_t out[13]) {
         }
         off += kTlvHeader + vl;
     }
-    if (got != 0xF) return -1;  // all four fields required
+    if (got != 0xF) return -1;  // 四个字段都必须有
     memcpy(out, tmp, sizeof(tmp));
     return 0;
 }
@@ -167,7 +168,7 @@ bool is_echo1_request(const uint8_t* data, size_t len) {
     if (!data || len < kFrameHeader + 2) return false;
     if (data[0] != kReqMagic) return false;
     if (data[1] != kSvcPairConn || data[2] != kCmdSdp) return false;
-    size_t payload = len - kFrameHeader - 2;  // strip header + crc
+    size_t payload = len - kFrameHeader - 2;  // 去掉头部 + 校验
     if (payload < kTlvHeader) return false;
     if (data[kFrameHeader] != kEcho1TlvType) return false;
     size_t tlv_len = static_cast<size_t>(data[kFrameHeader + 1] |
@@ -186,10 +187,10 @@ int decode_echo1_tlvs(const uint8_t* value, size_t len, Echo1* out) {
         const uint8_t* v = value + off + kTlvHeader;
         if (off + kTlvHeader + vl > len) return -1;
         switch (type) {
-            case 1:  // mode
+            case 1:  // 模式
                 if (vl == 1) { tmp.mode = v[0]; got |= 0x1; }
                 break;
-            case 3:  // profiles, u32 LE
+            case 3:  // profiles，u32 小端
                 if (vl == 4) {
                     tmp.profiles = static_cast<uint32_t>(v[0]) |
                                    (static_cast<uint32_t>(v[1]) << 8) |
@@ -198,10 +199,10 @@ int decode_echo1_tlvs(const uint8_t* value, size_t len, Echo1* out) {
                     got |= 0x2;
                 }
                 break;
-            case 4:  // product
+            case 4:  // 产品
                 if (vl == 1) { tmp.product = v[0]; got |= 0x4; }
                 break;
-            case 5:  // version, u16 LE
+            case 5:  // 版本，u16 小端
                 if (vl == 2) {
                     tmp.version = static_cast<uint16_t>(v[0] | (v[1] << 8));
                     got |= 0x8;
@@ -212,7 +213,7 @@ int decode_echo1_tlvs(const uint8_t* value, size_t len, Echo1* out) {
         }
         off += kTlvHeader + vl;
     }
-    if (got != 0xF) return -1;  // all four fields required
+    if (got != 0xF) return -1;  // 四个字段都必须有
     *out = tmp;
     return 0;
 }
@@ -221,8 +222,8 @@ int decode_peer_echo1(const uint8_t* data, size_t len, Echo1* out) {
     if (!data || !out || len < kFrameHeader + 2) return -1;
     size_t payload = len - kFrameHeader - 2;
     const uint8_t* value = data + kFrameHeader;
-    // The earbud's answer to our Echo1 request comes back as four TLVs, not
-    // the 9-byte block. Try that first, then the bare/TLV block forms.
+    // 耳机对我们 Echo1 请求的应答是四个 TLV，而不是那个 9 字节块。
+    // 先试这种，再试裸块 / TLV 块形式。
     if (decode_echo1_tlvs(value, payload, out) == 0) return 0;
     return echo1_unpack_tlv(value, payload, out);
 }

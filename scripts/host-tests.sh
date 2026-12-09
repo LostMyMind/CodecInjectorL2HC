@@ -44,8 +44,8 @@ if "$out/ssc_open_test" >/dev/null; then echo "PASS ssc_open_test"; else echo "F
 for test in "$root"/codec-aeld/src/test/cpp/*_test.cpp; do
     run "$test" -I"$core" -I"$aeld" "${core_sources[@]}" "${aeld_sources[@]}"
 done
-# L2HC wire data: codec information and the Hiecho/Echo1 frames are pure,
-# Android-free modules, so they compile and run on the host with no stack sources.
+# L2HC 线上数据：codec 信息与 Hiecho/Echo1 帧都是纯的、
+# 不依赖 Android 的模块，所以能在主机上编译运行，无需栈源码。
 for test in "$root"/codec-l2hc/src/test/cpp/*_test.cpp; do
     run "$test" -I"$l2hc" "$l2hc/l2hc_codec_info.cpp" "$l2hc/l2c_echo_protocol.cpp"
 done
