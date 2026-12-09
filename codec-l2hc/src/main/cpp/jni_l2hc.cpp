@@ -26,3 +26,10 @@ Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeSetRate96k(JNIEnv*,
     l2hc::set_rate_preference(enabled == JNI_TRUE);
     port::info("l2hc_rate_96k_pref", enabled == JNI_TRUE, 0);
 }
+
+// 最近一次协商读到的栈显式速率请求（kUser+8 原值）：
+// 0=无请求、2=显式48k、8=显式96k、10=48|96 掩码。
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jint JNICALL
+Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeLastRateRequest(JNIEnv*, jclass) {
+    return static_cast<jint>(l2hc::last_rate_request_value());
+}

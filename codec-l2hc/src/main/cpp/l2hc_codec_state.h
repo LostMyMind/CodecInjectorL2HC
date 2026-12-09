@@ -28,5 +28,10 @@ void set_rate_preference(bool prefer_96k);
 // setCodecConfig 适配器都用它，保证选中的 CIE 与线上
 // SET_CONFIGURATION 永不分歧。
 bool prefer_96k_for(const void* object);
+// 最近一次协商读到的栈显式速率请求（kUser+8 原值）：
+// 0=无请求、2=kRate48k(48k)、8=kRate96k(96k)、10=48|96 掩码。
+// Java 只在值为显式 2/8 时才把观察到的采样率写回持久化偏好，
+// 避免非用户发起的 48k 协商瞬态污染偏好。
+uint32_t last_rate_request_value();
 
 }  // namespace l2hc

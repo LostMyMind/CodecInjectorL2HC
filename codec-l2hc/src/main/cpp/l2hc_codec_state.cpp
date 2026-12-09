@@ -22,6 +22,12 @@ namespace {
 // 框架每次连接的 kUser 请求始终优先。
 bool prefer_96k = false;
 
+// 最近一次协商读到的框架显式速率请求（kUser+8 原值）。
+// Java 层据此判断采样率变化是否来自用户在开发者选项下拉的显式选择：
+// 只有显式 48k/96k（2/8）才写回持久化偏好；掩码(0x0A)/无请求(0)一律跳过，
+// 避免把协商瞬态或非用户发起的 48k 误写回偏好（12-09 回退 48k 的根因）。
+uint32_t last_rate_request = 0;
+
 void set_audio(void* object, size_t offset, uint32_t rates) {
     port::codec_object::set_audio(object, offset, kIndex, rates, kBits24, kStereo);
 }
@@ -31,6 +37,11 @@ void set_info(uint8_t* target, const uint8_t* source, size_t size) {
 }
 
 }  // namespace
+
+// 有 external linkage，供 jni_l2hc.cpp 调用（故不能放在上面的匿名 namespace 里）。
+uint32_t last_rate_request_value() {
+    return __atomic_load_n(&last_rate_request, __ATOMIC_RELAXED);
+}
 
 bool init_codec(void* object) {
     uint8_t capability[kInfoSize];
@@ -96,8 +107,11 @@ void set_rate_preference(bool enabled) {
 
 bool prefer_96k_for(const void* object) {
     bool want = __atomic_load_n(&prefer_96k, __ATOMIC_RELAXED);
+    uint32_t requested = 0;
     if (object) {
-        const uint32_t requested = get_u32(object, kUser + 8);
+        requested = get_u32(object, kUser + 8);
+        // 记录本次协商栈实际写入的显式请求，供 Java 判定是否为用户下拉选择。
+        __atomic_store_n(&last_rate_request, requested, __ATOMIC_RELAXED);
         if (requested == kRate96k) want = true;
         else if (requested == kRate48k) want = false;
     }

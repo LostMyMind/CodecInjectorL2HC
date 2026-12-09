@@ -19,4 +19,11 @@ final class L2hcNative {
      * 仿照原作者的 SSC nativeSetUhq。
      */
     static native void nativeSetRate96k(boolean preferred);
+
+    /**
+     * 最近一次协商读到的栈显式速率请求（kUser+8 原值）：
+     * 0=无请求、2=显式 48k、8=显式 96k、10=48|96 掩码。
+     * 只有显式 2/8 才代表用户在开发者选项下拉里选过采样率。
+     */
+    static native int nativeLastRateRequest();
 }

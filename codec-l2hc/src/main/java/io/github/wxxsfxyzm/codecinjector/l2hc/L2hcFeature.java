@@ -249,6 +249,17 @@ public final class L2hcFeature implements CodecFeature {
                 int rate = current.getSampleRate();
                 boolean chosen96 = (rate & BluetoothCodecConfig.SAMPLE_RATE_96000) != 0
                         && (rate & BluetoothCodecConfig.SAMPLE_RATE_48000) == 0;
+                // 只有当栈收到用户的显式速率请求时才写回偏好：kUser+8 为 2(48k)
+                // 或 8(96k)。为 0（无请求，栈回落到 selectable 掩码/我们自己的
+                // 偏好）或 10（48|96 掩码）时，当前协商出的 96k/48k 不是用户在
+                // 下拉里主动选的，不能写回——否则一次非用户的 48k 协商瞬态会
+                // 把持久化的 96k 偏好清掉，下次重连就回 48k（12-09 根因）。
+                // 显式请求以 native 在协商路径记录的值为准确实反映栈写入。
+                int request = L2hcNative.nativeLastRateRequest();
+                boolean explicitRequest = request == 2 || request == 8;
+                log("stage=l2hc_rate observe request=" + request + " rate=" + rate
+                        + " chosen96=" + chosen96 + " write=" + explicitRequest);
+                if (!explicitRequest) return;
                 if (chosen96 != restored.getBoolean(PREF_RATE_96K, false)) setRatePreference(chosen96);
             } catch (Throwable error) {
                 log("stage=l2hc_rate persist_error=" + error);
