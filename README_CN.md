@@ -1,0 +1,125 @@
+# CodecInjector
+
+[中文](README_CN.md) | [English](README.md)
+
+一个面向运行 HyperOS 4 的小米手机的 LSPosed 模块，把厂商蓝牙编解码器作为软件编码器注入系统蓝牙协议栈，空间音频由手机自带的 Dolby Spatializer 渲染，头部追踪由耳机驱动：
+
+| 耳机 | 编解码器 | 空间音频 | 头部追踪 |
+|---|---|---|---|
+| 三星 Galaxy Buds | SSC 48 kHz、SSC UHQ 96 kHz | Dolby Spatializer | 转头与点头，来自 Galaxy Buds 管理器自身的会话 |
+| Apple AirPods | AAC-ELD 48 kHz | Dolby Spatializer | 转头与点头，走 HyperOS 自带的 AirPods 通道 |
+
+已在 Galaxy Buds4 Pro 和 AirPods Pro 3 上测试。
+
+## 功能特性
+
+### 三星无缝编解码器 SSC（Galaxy Buds）
+
+- **SSC 48 kHz 与 SSC UHQ 96 kHz。** 注册为厂商编解码器索引 18、编解码器 ID `0x00000001030075ff`，按照三星协议栈的方式协商并在 CPU 上编码。码率自适应发送队列，也可在开发者选项中固定。
+- **开源 SSC 编码器。** SSC 即 CELT（Opus 的音乐编码器）加了几处改动：自有的一套 22 频段模式、24 位范围编码器、去掉后滤波抽头集、逐帧的 TF 与分配规则，以及 4 字节帧头。模块用自己在 libopus 上的实现来编码（`third_party/opus`、`codec-ssc/src/main/cpp/open`），不包含任何三星代码。已在 Galaxy Buds4 Pro 上逐档验证（UHQ 584/291/152 kbps，48 kHz 192/128/88 kbps）。
+- **与 Galaxy Buds 管理器联动。** 它的 360 音频、头部追踪和 UHQ（"高音质"）开关驱动本实现；UHQ 按设备保存。
+
+### Apple AAC-ELD（AirPods）
+
+- **AAC-ELD。** 苹果的 AAC-ELD（厂商 `0x004c`、编解码器 `0x8001`）注册为厂商编解码器索引 17、编解码器 ID `0x0000008001004cff`，采用苹果音源所发送的配置（48 kHz 立体声、480 采样帧、265 kbps CBR、苹果的 AU 封装）。编码使用蓝牙协议栈自带的 FDK AAC 编码器。
+- **HyperOS 的 AirPods 页面。** 系统空间音频开关被替换为本模块的下拉项（关闭、固定、头部追踪；按设备生效），并移除 AAC 开关（在 AAC-ELD 激活时切换它会让音频流静音）。
+
+### 空间音频与头部追踪
+
+- **渲染。** 编码前，PCM 先经过手机的 Dolby Spatializer，调用方式与该音频效果 HAL 被系统 Spatializer 使用的方式一致（AIDL audio effect HAL）。
+- **头部姿态。** 耳机的方向被转换成头部偏航（转头）与俯仰（点头）：
+  - Galaxy Buds：从 Galaxy Buds 管理器自己的 SPP 会话读取。
+  - AirPods：通过 HyperOS 蓝牙服务（`com.xiaomi.bluetooth`）已有的 AACP 通道订阅运动服务，因此其自带的 AirPods 功能仍可正常使用。
+- **回中**遵循 AOSP 的头部追踪处理器：头部静止 6 秒（在 10.5 度以内）后，该方向即成为正前方，声场以最高 0.8 rad/s 的速度平滑归位。俯仰在耳机坐标系允许时以重力为基准测量，因此声场在房间里保持水平。
+
+### Android 设置
+
+- 开发者选项中把 SSC 和 AAC-ELD 列为蓝牙编解码器，并提供 SSC 播放质量设置。
+- 设备详情页标注正在使用的编解码器。
+
+## 支持的设备
+
+**仅支持 arm64 上的小米 HyperOS 4（Android 17，API 37）**，需 LSPosed（libxposed API 102）。其他 ROM，包括其他 Android 17 版本，均不受支持：本模块依赖 HyperOS 特有的机制，例如小米音频 HAL 中的 Dolby Spatializer、音频 HAL 对 A2DP 软件会话的处理、HyperOS 设置的开发者选项/设备页/AirPods 页、HyperOS 的 AirPods 服务，以及小米蓝牙协议栈中的 MiniDebugInfo。
+
+在 HyperOS 4 范围内，没有任何内容绑定某个具体版本：蓝牙协议栈目标（包括 FDK 编码器）在运行时通过 MiniDebugInfo 按符号名解析，Galaxy Buds 管理器的混淆方法由 DexKit 定位，AirPods 运动服务按名称查找，因此系统与应用更新不需要新的偏移。
+
+## 环境要求
+
+- 无需本仓库之外的任何东西：SSC 和 AAC-ELD 编码器都由源码构建。
+- Android SDK platform 37、NDK `30.0.16138531`、CMake 4.1.2。
+
+## 构建与安装
+
+```sh
+./gradlew assembleDebug                 # app/build/outputs/apk/debug/app-debug.apk
+./gradlew testDebugUnitTest             # Java 单元测试
+scripts/host-tests.sh                   # 主机上的 native 单元测试（clang、ASan/UBSan）
+```
+
+在 LSPosed 中启用本模块，并勾选以下作用域：
+
+| 包名 | 用途 |
+|---|---|
+| `com.android.bluetooth` | 编解码器、Dolby 空间音频 |
+| `com.android.settings` | 编解码器列表、质量设置、设备标签、AirPods 页面 |
+| `com.samsung.accessory.budsunitemgr` | Galaxy Buds4 / Buds4 Pro 管理器：头部追踪与开关 |
+| `com.samsung.accessory.paranmgr` | Galaxy Buds3 Pro 管理器：头部追踪与开关（尚未在耳机上验证） |
+| `com.xiaomi.bluetooth` | AirPods 头部追踪 |
+
+然后重启蓝牙、Galaxy Buds 管理器和 `com.xiaomi.bluetooth`（或直接重启手机）。
+
+## 保持 Galaxy Wearable 与 Galaxy Buds 管理器常驻
+
+Galaxy Buds 的头部追踪、360 音频开关和 UHQ 开关都运行在 Galaxy Buds 管理器（`com.samsung.accessory.budsunitemgr`）里，而它需要 Galaxy Wearable 保持存活。One UI 会让这些应用在后台常驻；HyperOS 不会，且会在它们离开前台后很快杀掉。管理器被杀后头部追踪会停止，直到它再次启动。SSC 音频本身、Dolby 空间音频以及已经生效的 UHQ 设置则继续工作，因为它们运行在蓝牙进程中。
+
+因此，对 **Galaxy Wearable 和 Galaxy Buds 两者**都要做：
+
+1. 设置 → 应用 → 应用管理 → 对应应用 → 打开**自启动**。
+2. 在同一页面 → 省电策略 → **无限制**。
+3. 可选：在最近任务界面锁定该应用。
+
+或者用你喜欢的任何方式保活（例如保活模块）。当管理器重新启动后，模块会自动恢复上次的 360 音频与头部追踪开关，并重新挂接头部追踪。
+
+AirPods 无需这些操作：HyperOS 自带的 AirPods 服务是常驻的系统应用。
+
+## 目录结构
+
+```
+core/                     与编解码器无关的核心
+  src/main/cpp/           蓝牙协议栈 hook、编解码器插件注册表、Dolby HAL 声场、HAL
+                          会话重启、运行时符号解析
+  src/main/java/          PortRuntime、BluetoothHost、框架编解码器类型、设置中的编解码器列表、
+                          头部追踪（HeadYaw、HeadTracker、PoseLink）
+codec-ssc/                SSC 与 Galaxy Buds：编解码器插件、编码流水线、Buds 管理器与
+                          设置桥、Buds 姿态点按
+codec-aeld/               面向 AirPods 的 AAC-ELD：编解码器插件、FDK 编码器、AU/RTP 封包、
+                          AACP 运动会话、AirPods 设置页
+app/                      LSPosed 入口，以及连接核心与各编解码器的 native 库
+scripts/host-tests.sh     各模块的 native 主机测试（src/test/cpp）
+hidden-api/               仅供编译的隐藏框架 API 桩（不打包）
+tools/                    探针（Dolby HAL 客户端、FDK AAC-ELD 编码器、SSC 参考/追踪、
+                          SSC 编码损失基准）
+third_party/              xz-embedded、AOSP 音效 AIDL NDK 代码（见 third_party/README.md）
+docs/                     架构与验证文档
+```
+
+参见 [docs/architecture.md](docs/architecture.md)、[docs/verification.md](docs/verification.md) 和 [docs/ssc-benchmark.md](docs/ssc-benchmark.md)（开源 SSC 编码器的编码损失）。
+
+## 致谢
+
+- AirPods 的 AACP 与运动协议细节来自 [LibrePods](https://github.com/librepods-org/librepods)、[HyperPods-X](https://github.com/YeFeng233/HyperPods-X)、aap-head-tracker 和 HeadTracker 的研究。本项目的实现为独立开发。
+- 回中逻辑遵循 AOSP 的 `libheadtracking`（Apache License 2.0）；见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+## 许可证
+
+Copyright (C) 2026 wxxsfxyzm
+
+本程序是自由软件：你可以按照自由软件基金会发布的 GNU 通用公共许可证的条款重新分发和/或修改它，许可证版本为第 3 版，或（由你选择）任何更晚的版本。本程序的发布是希望它有用，但**不作任何担保**；甚至不隐含适销性或特定用途适用性的担保。详情见 [LICENSE](LICENSE)，第三方组件见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+### GNU GPL 第 3 版第 7 节的附加许可
+
+如果你把本程序或任何受覆盖的作品，与属于 Android 系统或设备厂商系统镜像的一部分、或本程序运行于其中的库、服务和应用（包括蓝牙协议栈、音频 HAL 及其音效如 Dolby Spatializer、Android 设置和 Galaxy Buds 管理器应用），或这些的任何修改版本链接或组合，且其中包含受各自许可证条款约束的部分，则本程序的许可方授予你传播由此产生的作品的附加许可。此类组合的非源码形式所对应的"对应源码"无需包含那些库、服务和应用的源代码；但应包含本程序所用部分的源代码以及受覆盖作品的源代码。
+
+## 免责声明
+
+这是一个用于互操作的独立项目。它不隶属于三星、苹果、小米、Dolby 或 Google，也未获得这些公司的背书或支持。Samsung、Galaxy Buds、Apple、AirPods、Xiaomi、HyperOS、Dolby 和 Android 均为各自所有者的商标。使用风险自负。

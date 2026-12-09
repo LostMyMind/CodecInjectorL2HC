@@ -1,5 +1,7 @@
 # CodecInjector
 
+[中文](README_CN.md) | [English](README.md)
+
 An LSPosed module for Xiaomi phones running HyperOS 4 that injects vendor Bluetooth codecs into the
 system Bluetooth stack as software encoders, with spatial audio rendered by the phone's own Dolby
 Spatializer and head tracking driven by the earbuds:
