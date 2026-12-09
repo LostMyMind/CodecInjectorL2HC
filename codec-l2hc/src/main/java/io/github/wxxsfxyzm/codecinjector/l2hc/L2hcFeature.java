@@ -9,6 +9,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.util.Log;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -29,6 +30,14 @@ public final class L2hcFeature implements CodecFeature {
     static final CodecInfo CODEC = new CodecInfo(16, 0x0000004c37027dffL, "L2HC");
     private static final String TAG = "CodecInjector";
     private static volatile int qualityMode;
+    // The author's SSC/AELD features persist their per-codec controls in device-protected
+    // storage via Prefs, so a Bluetooth-process restart does not lose the user's choice. L2HC's
+    // bitrate mode used to be memory-only and reverted to 0 on every registerQuality() call,
+    // which made the developer-options switch look dead after a process kill. Use the same
+    // mechanism here; still no Settings.Global dependency and no codec renegotiation.
+    private static final String PREFS_NAME = "codecinjector_l2hc";
+    private static final String PREFS_FORMER = "l2hc_port";
+    private static final String PREF_QUALITY = "quality_mode";
 
     @Override public CodecInfo codec() {
         return CODEC;
@@ -151,10 +160,12 @@ public final class L2hcFeature implements CodecFeature {
         return false;
     }
 
-    /** Bitrate mode chosen in developer options; adaptive again on every new connection. */
-    private static void setQualityMode(Context context, int mode) {
+    /** Bitrate mode chosen in developer options; persisted so it survives process restarts. */
+    private static void setQualityMode(Context context, int mode, SharedPreferences prefs) {
         qualityMode = mode >= 0 && mode <= 3 ? mode : 0;
         L2hcNative.nativeSetQualityMode(qualityMode);
+        if (prefs != null) prefs.edit().putInt(PREF_QUALITY, qualityMode).apply();
+        log("stage=l2hc_quality applied=" + qualityMode + " persisted=" + (prefs != null));
         BroadcastOptions options = BroadcastOptions.makeBasic();
         options.setShareIdentityEnabled(true);
         context.sendBroadcast(new Intent(L2hcSettingsQualityBridge.ACTION_STATE)
@@ -167,7 +178,14 @@ public final class L2hcFeature implements CodecFeature {
         // The Echo1 audio-SDP handshake is on by default: without it the earbud
         // never offers L2HC and negotiation falls back to AAC.
         L2hcNative.nativeSetEchoEnabled(true);
-        L2hcNative.nativeSetQualityMode(0);
+        // Author-style persistence (same Prefs/device-protected storage as SSC UHQ and AELD):
+        // restore the last chosen bitrate mode instead of forcing 0 on every Bluetooth restart.
+        SharedPreferences prefs = io.github.wxxsfxyzm.codecinjector.core.Prefs.open(
+                host.context.createDeviceProtectedStorageContext(), PREFS_NAME, PREFS_FORMER);
+        int saved = prefs.getInt(PREF_QUALITY, 0);
+        qualityMode = saved >= 0 && saved <= 3 ? saved : 0;
+        L2hcNative.nativeSetQualityMode(qualityMode);
+        log("stage=l2hc_quality restored=" + qualityMode);
         IntentFilter filter = new IntentFilter();
         filter.addAction(L2hcSettingsQualityBridge.ACTION_SET);
         filter.addAction(L2hcSettingsQualityBridge.ACTION_QUERY);
@@ -179,7 +197,7 @@ public final class L2hcFeature implements CodecFeature {
                 }
                 int mode = L2hcSettingsQualityBridge.ACTION_SET.equals(intent.getAction())
                         ? intent.getIntExtra(L2hcSettingsQualityBridge.EXTRA_MODE, 0) : qualityMode;
-                setQualityMode(ctx, mode);
+                setQualityMode(ctx, mode, prefs);
             }
         }, filter, null, host.handler, Context.RECEIVER_EXPORTED);
     }
