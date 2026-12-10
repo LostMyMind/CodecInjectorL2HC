@@ -7,7 +7,9 @@
 
 #include "elf_symbols.h"
 #include "l2c_echo_protocol.h"
+#include "l2c_echo_rsp.h"
 #include "l2c_echo_state.h"
+#include "l2c_sdp_forge.h"
 #include "port_api.h"
 
 namespace l2hc {
@@ -52,39 +54,36 @@ uint32_t now_ms() {
 
 // 输出暂存区：回声处理在 L2CAP 线程上运行，用文件级缓冲区是安全的，且能保持回调栈帧精简。
 //
-uint8_t s_response[64];
+// 512 字节不是随手写的：耳机最长的一帧是 138 字节的 AT+XSHUAWEIF 请求，
+// 「原样退回请求体」那条规则要求缓冲装得下整个应答。
+//
+uint8_t s_response[512];
 uint8_t s_request[64];
 // 主动路径单独用一块暂存区：bta_av_conn_cback 与 L2CAP 回声数据回调可能在不同线程上运行，
 // 因此不能共用同一个请求缓冲区。
 //
 uint8_t s_proactive[64];
+// 配对期我们自己主动发出的帧（能力请求、msgid 35/17/44、音频能力请求），
+// 走 L2CAP 回调线程。
+uint8_t s_out[64];
+// 应答体暂存区。规则里有「原样退回请求体」这一条，所以它要装得下整个请求
+// （耳机最长的一帧是 138 字节的 AT+XSHUAWEIF）。同样只跑在 L2CAP 线程上。
+uint8_t s_payload[512];
 
-// msgid 45 = svc 0x08 / cmd 0x0a：音频能力交换。耳机在 SET_CONFIGURATION 之前问一次、之后紧接着再问一次；
-// 华为手机两次都用 13 字节的扁平化值应答。若不回答，耳机就缺少它在接受媒体流前要读取的参数。
-//
-//
-constexpr uint8_t kSvcAudioCap = 0x08;
-constexpr uint8_t kCmdAudioCap = 0x0a;
-constexpr uint8_t kMsgAudioCap = 0x2d;
-constexpr size_t kAudioCapLen = 13;
-// FreeClip 2 向华为手机上报的值：value 19、absVolume 1、join 385 ms，music / HWA / other 各 280 ms。
-//
-constexpr uint8_t kAudioCapDefault[kAudioCapLen] = {
-    0x13, 0x00, 0x00, 0x00, 0x01, 0x81, 0x01,
-    0x18, 0x01, 0x18, 0x01, 0x18, 0x01};
 unsigned int s_cap_logs;
-
-// msgid 1 = svc 0x01 / cmd 0x01：服务 capability 列表。耳机询问手机实现了哪些 Hiecho 服务（SID）；
-// 华为手机用字面列表 1..10 应答（HwHiechoServiceEx.mServiceCap）。SID 10 是音频通路，所以空答或漏答会让
-// 耳机缺少所需的音频服务。这是每次连接的第一条消息。
-//
-//
-constexpr uint8_t kSvcServiceCap = 0x01;
-constexpr uint8_t kCmdServiceCap = 0x01;
-constexpr uint8_t kMsgServiceCap = 0x01;
-constexpr uint8_t kServiceCap[10] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
 unsigned int s_sid_logs;
+unsigned int s_echo_logs;
 unsigned int s_ack_logs;
+unsigned int s_at_logs;
+
+// msgid 35 的 mode 字段。老项目配置里是 1，华为真机发的也是 1。
+//
+constexpr uint8_t kDescMode = 1;
+
+// 能力请求最多问两次：一次在 AVDTP 建链时（华为的做法，比耳机先开口），
+// 一次在应答耳机的能力请求之后（老项目的做法）。两次都失败就不再问。
+//
+constexpr unsigned kMaxCapAsks = 2;
 
 bool send_request(const uint8_t* bd, const uint8_t* frame, int len) {
     if (!send_peer_req || !find_lcb_by_bd || !bd || len <= 0) return false;
@@ -106,6 +105,110 @@ bool send_request(const uint8_t* bd, const uint8_t* frame, int len) {
     return true;
 }
 
+// ---- 配对期的主动帧 -------------------------------------------------
+//
+// 全部移植自老项目 hiecho.c 的 send_msg() / cap_send() / desc_send() /
+// adv_send() / acct_send() / audio_cap_req_send()，帧的字节与线上抓包一致。
+//
+
+// msgid 1：问对端实现了哪些服务（SID 列表）。
+// 只应答是不够的 —— 华为那边 hwHiechoServiceCap() 只有在「应答过」的那一半
+// 才会走到 hwHiechoServiceInitSend()，而 msgid 35 正是从那里发出来的。
+// 老项目的原话：「So we have to ask as well」。
+void cap_send(Link* lk, uint8_t* buf, size_t cap) {
+    if (!lk || !buf) return;
+    const int len = build_cap_request(buf, cap);
+    if (len <= 0) return;
+    if (!send_request(lk->bd, buf, len)) return;   // 没发出去就不计数
+    ++lk->cap_asks;
+    port::info("echo_cap_sent", len, static_cast<int>(lk->cap_asks));
+}
+// msgid 17：宣告本机服务。value[0] = 2，其后 38 字节。
+// 老项目没有本机地址可填，留零：填错地址比留空更糟，耳机两边都照收。
+void adv_send(Link* lk) {
+    if (!lk) return;
+    uint8_t value[39];
+    memset(value, 0, sizeof(value));
+    value[0] = 2;
+    const int len = build_msgid_frame(kSvcPairConn, kCmdSevAdv, kMsgSevAdv,
+                                      value, sizeof(value), s_out, sizeof(s_out));
+    if (len > 0) send_request(lk->bd, s_out, len);
+}
+
+// msgid 44：账号哈希。value[0] = 4，其后 32 字节。
+// 真正的账号 id 我们没有，所以发零 —— 要紧的是这条消息本身，不是那串数。
+void acct_send(Link* lk) {
+    if (!lk) return;
+    uint8_t value[33];
+    memset(value, 0, sizeof(value));
+    value[0] = 4;
+    const int len = build_msgid_frame(kSvcPairConn, kCmdAcctHash, kMsgAcctHash,
+                                      value, sizeof(value), s_out, sizeof(s_out));
+    if (len > 0) send_request(lk->bd, s_out, len);
+}
+
+// 我们自己的 msgid 35：设备描述。
+//
+// 这是融合配对的触发开关。华为的 hwHiechoServiceInitSend() 在对端的能力列表
+// 到达之后只发这一条消息，而耳机就是靠它开始整套 fusion-pair 对话。
+// 老项目的原话：「Nothing else in the sequence matters until this one has been sent.」
+void desc_send(Link* lk) {
+    if (!lk || lk->sent_desc) return;
+    const int len = build_desc_request(s_out, sizeof(s_out), kDescMode);
+    if (len <= 0) return;
+    if (!send_request(lk->bd, s_out, len)) return;
+    lk->sent_desc = true;
+    port::info("echo_desc_sent", len, kMsgDeviceDesc);
+    // 老项目：msgid 35 之后紧接着这两条。
+    adv_send(lk);
+    acct_send(lk);
+}
+
+// msgid 35 的门控。移植自老项目的 desc_tick()：
+// 必须等对端的 SID 列表（含 9）到齐、并且我们的问题被应答了才发。
+// 老项目注释说得很清楚，华为只在对端「应答」的那一半才走到这里，
+// 要求那个应答复现了华为的顺序；试过 svc/cmd 0x23/0x23、0x09/0x23 等八种
+// 组合，耳机一个都不理 —— 问题出在顺序，不在地址。
+void desc_tick(Link* lk) {
+    if (!lk || lk->sent_desc) return;
+    if (lk->sid_n == 0) return;       // 对端还没声明自己的 SID
+    if (!lk->cap_acked) return;       // 我们的问题还没被应答
+    bool has9 = false;
+    for (uint8_t i = 0; i < lk->sid_n; ++i) {
+        if (lk->sids[i] == 9) { has9 = true; break; }
+    }
+    if (!has9) {
+        // 华为那边也是卡在 SID 9 上，不再重试。
+        lk->sent_desc = true;
+        port::info("echo_desc_skipped", lk->sid_n, 0);
+        return;
+    }
+    desc_send(lk);
+}
+
+// 我们自己的 msgid 45：音频能力请求。原生发起的形状 —— 四个 TLV，25 字节，
+// 没有 [msgType][len] 前缀。
+void audio_cap_req_send(Link* lk) {
+    if (!lk || lk->sent_caps) return;
+    lk->sent_caps = true;
+    uint8_t caps[kAudioCapLen];
+    memcpy(caps, lk->has_caps ? lk->caps : kAudioCapDefault, sizeof(caps));
+    const int len = build_audio_cap_request(s_out, sizeof(s_out), caps);
+    if (len > 0) {
+        send_request(lk->bd, s_out, len);
+        port::info("echo_audiocap_sent", len, lk->has_caps ? 1 : 0);
+    }
+}
+
+// 记下对端通告的 SID 列表，并打一行诊断。
+// 十个数，每个是一个服务号；hwHiechoIsSupportSid() 逐个比对，
+// 所以顺序无所谓，0xFF 只是填充。
+void note_peer_sids(Link* lk, const uint8_t* value, size_t vl) {
+    const bool has9 = note_sids(lk, value, vl);
+    if (!value || vl == 0 || vl > 10) return;
+    port::info("echo_peer_sids", static_cast<int>(vl), has9 ? 1 : 0);
+}
+
 void hook_data_cb(const void* addr, uint16_t len, uint8_t* data, uint16_t id) {
     const uint8_t* bd = static_cast<const uint8_t*>(addr);
     bool handled = false;
@@ -121,18 +224,37 @@ void hook_data_cb(const void* addr, uint16_t len, uint8_t* data, uint16_t id) {
             if (state.rsp_total() < 40)
                 port::info("echo_rx_rsp", (data[1] << 8) | data[2], len);
             state.note_rsp();
+            Link* lk = state.link(bd, true, now_ms());
+
+                        // 对方应答我们自己的 svc 1 / cmd 1 能力请求：这就是放行
+                        // msgid 35 的那一半。
+            if (lk && data[1] == kSvcServiceCap && data[2] == kCmdServiceCap) {
+                const size_t plen = static_cast<size_t>(len) - 5;
+                if (plen >= 3) {
+                    uint8_t sids[10];
+                    const int n = decode_sid_list(data + 3, plen, sids, sizeof(sids));
+                    if (n > 0) note_peer_sids(lk, sids, static_cast<size_t>(n));
+                }
+                lk->cap_acked = true;
+                port::info("echo_cap_acked", static_cast<int>(len), 1);
+            }
+
                         // 对方应答我们自己的 Echo1 请求：若带有数据块，说明交换完成。
                         //
             Echo1 peer{};
             if (decode_peer_echo1(data, len, &peer) == 0) {
-                Link* lk = state.link(bd, true, now_ms());
                 if (lk) {
                     lk->got_sdp = true;
                     lk->negotiated = true;
                     lk->peer = peer;
+                    state.note_negotiated(lk);
                 }
                 port::info("echo_negotiated_rsp", id, peer.product);
             }
+
+                        // msgid 35 的门控在这里也要跑一遍：我们的问题被应答，
+                        // 就是该发它的时候了。
+            desc_tick(lk);
         } else if (data[0] == kReqMagic) {
                         // 诊断：尽早记录每条入站请求（a=(magic<<8|svc)，b=(cmd<<8|len_lo)）。
             if (state.req_total() < 40)
@@ -141,116 +263,73 @@ void hook_data_cb(const void* addr, uint16_t len, uint8_t* data, uint16_t id) {
             if (lk) {
                 lk->seen = true;
                 ++lk->req;
+                        // 第一帧 Hiecho：耳机刚做完它的 SDP 查询（什么也没查到），
+                        // AVDTP 还没开始。这是唯一还能改变耳机通告内容的时刻，
+                        // 所以往手机的 SDP 数据库里补一条 0xFE35 记录。
+                if (lk->req == 1) sdp_forge_trigger();
             }
             state.note_req();
 
-            if (is_echo1_request(data, len)) {
-                Echo1 peer{};
-                int peer_len = static_cast<int>(len) - 3 - 2;  // 去掉头部 + 校验
-                if (decode_peer_echo1(data + 3, peer_len, &peer) == 0) {
-                    if (lk) {
-                        lk->got_sdp = true;
-                        lk->peer = peer;
-                    }
-                                        // 用我们自己的数据块应答；标记交换完成。
-                    int rlen = build_echo1_response(data, len, kDefaultEcho1,
+                        // 应答体。规则全部来自 l2c_echo_rsp.cpp，逐条对着
+                        // 华为真机与老项目的抓包核过。Echo1 的应答也在这里，
+                        // 不另开一条路 —— 同一帧只能有一个应答。
+            if (len > 5) {
+                const size_t plen = static_cast<size_t>(len) - 5;
+                RspRule rule = kRuleNone;
+                const int blen = build_rsp(&state, lk, data[1], data[2], data + 3,
+                                           plen, s_payload, sizeof(s_payload),
+                                           &rule);
+                if (blen > 0 && echo_response && bd) {
+                    const int rlen = build_response(data, s_payload,
+                                                    static_cast<size_t>(blen),
                                                     s_response, sizeof(s_response));
-                    if (rlen > 0 && echo_response && bd) {
+                    if (rlen > 0) {
                         echo_response(bd, static_cast<int>(id), s_response,
                                       static_cast<uint16_t>(rlen));
                         state.note_tx(s_response, static_cast<size_t>(rlen));
-                        port::info("echo_sdp_answered", id, rlen);
-                    }
-                    if (lk) lk->negotiated = true;
-                    port::info("echo_negotiated_req", id, peer.product);
-                }
-            }
-
-                        // msgid 1：应答服务 capability 列表。耳机每次连接最先问这个，华为手机应答 1..10。
-                        //
-            if (data[1] == kSvcServiceCap && data[2] == kCmdServiceCap) {
-                uint8_t payload[3 + sizeof(kServiceCap)];
-                payload[0] = kMsgServiceCap;
-                payload[1] = static_cast<uint8_t>(sizeof(kServiceCap) & 0xff);
-                payload[2] = 0;
-                memcpy(payload + 3, kServiceCap, sizeof(kServiceCap));
-                const int rlen = build_response(data, payload, sizeof(payload),
-                                                s_response, sizeof(s_response));
-                if (rlen > 0 && echo_response && bd) {
-                    echo_response(bd, static_cast<int>(id), s_response,
-                                  static_cast<uint16_t>(rlen));
-                    state.note_tx(s_response, static_cast<size_t>(rlen));
-                    if (s_sid_logs < 8) {
-                        ++s_sid_logs;
-                        port::info("echo_sid_rsp", rlen, len);
-                    }
-                }
-            }
-
-                        // 注意：曾尝试在 msgid 45 上主动重问 msgid 1，但已回退：
-                        // 耳机会应答（echo_rx_rsp svc1/cmd1，18 字节），但 ROM 在已有 Hiecho 链路上
-                        // 不会依据这个响应重建 codec selectable 列表 —— L2HC 依然回落到 AAC。
-                        // 栈只在全新的 A2DP 连接建立期间读取 SID 10。
-                        //
-
-                        // msgid 45：应答耳机在 SET_CONFIGURATION 前后询问的音频能力交换。
-                        // 华为手机对两者都应答。
-            if (data[1] == kSvcAudioCap && data[2] == kCmdAudioCap && len > 5) {
-                uint8_t caps[kAudioCapLen];
-                const int flat = audio_cap_flatten(data + 3, len - 5, caps);
-                if (flat < 0) memcpy(caps, kAudioCapDefault, sizeof(caps));
-                uint8_t payload[3 + kAudioCapLen];
-                payload[0] = kMsgAudioCap;
-                payload[1] = static_cast<uint8_t>(kAudioCapLen & 0xff);
-                payload[2] = 0;
-                memcpy(payload + 3, caps, sizeof(caps));
-                const int rlen = build_response(data, payload, sizeof(payload),
-                                                s_response, sizeof(s_response));
-                if (rlen > 0 && echo_response && bd) {
-                    echo_response(bd, static_cast<int>(id), s_response,
-                                  static_cast<uint16_t>(rlen));
-                    state.note_tx(s_response, static_cast<size_t>(rlen));
-                    if (s_cap_logs < 8) {
-                        ++s_cap_logs;
-                        port::info("echo_audio_cap_rsp", flat == 0 ? 1 : 0, caps[0]);
+                        if (s_ack_logs < 16) {
+                            ++s_ack_logs;
+                            port::info("echo_rsp_sent", (data[1] << 8) | data[2],
+                                       static_cast<int>(rule));
+                        }
+                        if (rule == kRuleEcho1 && s_echo_logs < 8) {
+                            ++s_echo_logs;
+                            port::info("echo_sdp_answered", id, rlen);
+                        }
+                        if (rule == kRuleSid && s_sid_logs < 8) {
+                            ++s_sid_logs;
+                            port::info("echo_sid_rsp", rlen, static_cast<int>(len));
+                        }
+                        if (rule == kRuleAudioCap && s_cap_logs < 8) {
+                            ++s_cap_logs;
+                            port::info("echo_audio_cap_rsp", s_payload[3],
+                                       s_payload[7]);
+                        }
+                        if (rule == kRuleAt && s_at_logs < 8) {
+                            ++s_at_logs;
+                            port::info("echo_at_rsp", static_cast<int>(data[2]),
+                                       rlen);
+                        }
                     }
                 }
             }
 
-                        // 对其它一切消息做通用应答，仿照 P50 Pocket 的 Java 默认分支
-                        // (hwHiechoProcessParseData)：回复 [msgType][len=1][0x00]，其中 msgType 是请求的首个
-                        // payload 字节。若对方完全收不到应答，它会认为手机没在监听，从而停止使用刚询问过的服务。
-                        //
-                        //
-            const bool known =
-                (data[1] == kSvcServiceCap && data[2] == kCmdServiceCap) ||
-                (data[1] == kSvcAudioCap && data[2] == kCmdAudioCap) ||
-                                // 按身份（而非仅按 payload 形状）排除 Echo1 的 svc/cmd：
-                                // 某些 svc5/cmd1 帧携带其它 TLV，用通用应答回复会破坏音频-SDP 交换。
-                                //
-                (data[1] == kSvcPairConn && data[2] == kCmdSdp);
-            if (!known && len > 5) {
-                uint8_t ack[4];
-                ack[0] = data[3];
-                ack[1] = 1;
-                ack[2] = 0;
-                ack[3] = 0;
-                const int rlen = build_response(data, ack, sizeof(ack), s_response,
-                                                sizeof(s_response));
-                if (rlen > 0 && echo_response && bd) {
-                    echo_response(bd, static_cast<int>(id), s_response,
-                                  static_cast<uint16_t>(rlen));
-                    state.note_tx(s_response, static_cast<size_t>(rlen));
-                    if (s_ack_logs < 12) {
-                        ++s_ack_logs;
-                        port::info("echo_generic_ack", static_cast<int>(data[1]),
-                                   static_cast<int>(data[2]));
-                    }
-                }
+                        // 我们的能力请求：问对端实现了哪些 SID。
+                        // 华为从 ACL_CONNECTED 广播里就发这条（比耳机先开口），
+                        // 老项目是在应答耳机的请求之后再问。两种顺序都成，
+                        // 这里先在 AVDTP 建链时问过一次（见 hook_conn_cb），
+                        // 没被应答就再问一次。
+            if (lk && !lk->cap_acked && lk->cap_asks < kMaxCapAsks &&
+                data[1] == kSvcServiceCap && data[2] == kCmdServiceCap) {
+                cap_send(lk, s_out, sizeof(s_out));
             }
 
-                        // 如果我们还没发过言，就轮到自己：耳机只有在手机发出 Echo1 之后才会启动 codec 发现。
-                        //
+                        // 音频 SDP 交换完成后，华为会发自己的 msgid 45 请求并
+                        // 注册回调。我们照做。
+            if (lk && lk->negotiated) audio_cap_req_send(lk);
+
+                        // 如果我们还没发过言，就轮到自己：耳机只有在手机发出
+                        // Echo1 之后才会启动 codec 发现。
             if (lk && lk->seen && !lk->negotiated && !lk->sent_sdp) {
                 int qlen = build_echo1_request(s_request, sizeof(s_request),
                                                 kDefaultEcho1);
@@ -259,6 +338,9 @@ void hook_data_cb(const void* addr, uint16_t len, uint8_t* data, uint16_t id) {
                     send_request(bd, s_request, qlen);
                 }
             }
+
+                        // msgid 35 的门控。
+            desc_tick(lk);
         }
     }
 
@@ -296,6 +378,13 @@ void hook_conn_cb(uint8_t handle, const void* addr, uint8_t event, void* ctrl,
                 }
             }
         }
+                        // 华为手机在 ACL_CONNECTED 广播里就发这条能力请求，
+                        // 比耳机先开口。这一步不能省：msgid 35 只在
+                        // 「我们的问题被应答」之后才发得出去。
+                        // 用 s_proactive 而不是 s_out：这个回调跑在 AVDTP 线程上，
+                        // 与 L2CAP 回声回调不是同一个线程，不能共用暂存区。
+        if (lk && !lk->cap_acked && lk->cap_asks < kMaxCapAsks)
+            cap_send(lk, s_proactive, sizeof(s_proactive));
     }
     if (original_conn_cb)
         original_conn_cb(handle, addr, event, ctrl, scb_index);
@@ -349,6 +438,10 @@ bool install(const port::StackApi& stack) {
             port::info("echo_conn_hook_failed", 0, 0);
         }
     }
+
+        // SDP 数据库的 API。这三个符号是「配对期注入」的另一半：
+        // 少了它们，耳机的 0xFE35 查询仍然是零条记录。
+    sdp_forge_install(stack);
 
     g_installed.store(true);
     port::info("echo_installed", 0, 0);

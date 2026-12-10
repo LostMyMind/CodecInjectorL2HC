@@ -29,6 +29,39 @@ constexpr uint8_t kEcho1TlvType = 0x09;
 constexpr size_t kEcho1Len = 9;
 constexpr size_t kEcho1TlvLen = 3 + kEcho1Len;
 
+// Hiecho 的 (svc, cmd) 空间。svc 是服务号，cmd 是该服务里的命令号；
+// 两者一起决定一个 msgid。下面的常量来自 lib_hiecho.so 的服务表，
+// 线上抓包逐条核对过。
+//
+constexpr uint8_t kSvcServiceCap = 0x01;   // 服务能力列表
+constexpr uint8_t kCmdServiceCap = 0x01;
+constexpr uint8_t kMsgServiceCap = 0x01;    // msgid 1
+constexpr uint8_t kSvcDts = 0x04;           // DTS，含 AT 隧道
+constexpr uint8_t kSvcAudio = 0x08;         // 音频通路
+constexpr uint8_t kCmdAudioCap = 0x0a;
+constexpr uint8_t kMsgAudioCap = 0x2d;      // msgid 45
+constexpr uint8_t kSvcDevice = 0x09;        // 设备服务，msgid 35..38
+constexpr uint8_t kCmdDeviceDesc = 0x01;
+constexpr uint8_t kMsgDeviceDesc = 0x23;    // msgid 35
+constexpr uint8_t kCmdSevAdv = 0x0b;
+constexpr uint8_t kMsgSevAdv = 0x11;        // msgid 17
+constexpr uint8_t kCmdAcctHash = 0x0d;
+constexpr uint8_t kMsgAcctHash = 0x2c;      // msgid 44
+constexpr uint8_t kMsgResult = 0x7f;        // 单字节状态字段的结果 TLV
+
+// 音频能力交换的扁平值长度：值(u32) + 绝对音量(1) + join(u16) +
+// music/HWA/other(u16 x3)。
+constexpr size_t kAudioCapLen = 13;
+
+// FreeClip 2 向华为手机上报的值：value 19、absVolume 1、join 385 ms，
+// music / HWA / other 各 280 ms。华为真机发的那一帧就是这组数。
+constexpr uint8_t kAudioCapDefault[kAudioCapLen] = {
+    0x13, 0x00, 0x00, 0x00, 0x01, 0x81, 0x01,
+    0x18, 0x01, 0x18, 0x01, 0x18, 0x01};
+
+// 我们通告的服务能力列表：十个 SID 的字面列表。
+constexpr uint8_t kServiceCap[10] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+
 // profile 数据块。线上顺序与结构体顺序不同：序列化器依次写
 // mode、profiles(u32 小端)、product、version(u16 小端)，第 0 字节保留。
 struct Echo1 {
@@ -96,6 +129,43 @@ int build_response(const uint8_t* request, const uint8_t* payload, size_t len,
 // 返回 -1（调用方随后回退到抓包得到的默认值）。
 //
 int audio_cap_flatten(const uint8_t* tlv, size_t len, uint8_t out[13]);
+
+// ---- 以下是配对期主动发出的帧，移植自老项目 hiecho.c ----
+//
+// (svc, cmd) -> msgid 的映射表。不知道这一对时返回 -1，调用方退回用请求自己的
+// 首字节（华为的默认分支就是这么做的）。
+int msgid_of(uint8_t svc, uint8_t cmd);
+
+// 一个 TLV：[type:u8][len:u16le][value]。type 为 0 或整段值全是 0xFF 时拒绝
+// —— 对端的组合器（HiechoCommonResultComb 一类）就是这么筛的。
+// 成功返回写入长度，容量不足或被拒返回 -1。
+int tlv_put(uint8_t* out, size_t cap, uint8_t type, size_t len, const uint8_t* val);
+
+// 主动的 msgid 1（服务能力列表）请求：问对端实现了哪些 SID。
+// [3F][01][01][01][0A 00][01 02 .. 0A][crc16le]，共 18 字节。
+// 抓包里华为真机和老项目发出的这一帧逐字节相同（crc 0x6512）。
+int build_cap_request(uint8_t* out, size_t cap);
+
+// 主动的 msgid 35（设备描述）：融合配对的触发开关。
+// [3F][09][01][23][01 00][mode][crc16le]，共 9 字节。
+// 老项目用 TLV type 0x23（= msgid 35），华为真机用 0x01，两者都拿到同样的
+// 56 字节设备档案应答；这里跟老项目。
+int build_desc_request(uint8_t* out, size_t cap, uint8_t mode);
+
+// 主动的 [3F][svc][cmd][msgid][len:u16le][value][crc16le]。
+// msgid 17（服务宣告，39 字节）和 msgid 44（账号哈希，33 字节）都走这个形状。
+int build_msgid_frame(uint8_t svc, uint8_t cmd, uint8_t msgid,
+                      const uint8_t* value, size_t value_len,
+                      uint8_t* out, size_t cap);
+
+// 主动的 msgid 45（音频能力）：四个 TLV 共 25 字节，**没有** [msgType][len]
+// 前缀 —— 这是原生发起的形状。
+// [3F][08][0A][TLV...][crc16le]，共 30 字节。
+int build_audio_cap_request(uint8_t* out, size_t cap, const uint8_t caps[13]);
+
+// 从 svc1/cmd1 的载荷里取出对端的 SID 列表。载荷形如 [01][0A 00][10 个 SID]。
+// 成功返回 SID 个数，畸形返回 -1。
+int decode_sid_list(const uint8_t* payload, size_t len, uint8_t* out, size_t cap);
 
 }  // namespace echo
 }  // namespace l2hc

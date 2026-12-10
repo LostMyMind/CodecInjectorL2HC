@@ -80,5 +80,19 @@ bool State::is_own_echo(const uint8_t* frame, size_t len) {
     return false;
 }
 
+void State::note_negotiated(Link* lk) {
+    if (lk) recent_neg_ = lk;
+}
+
+bool note_sids(Link* lk, const uint8_t* value, size_t vl) {
+    if (!lk || !value || vl == 0 || vl > 10) return false;
+    memcpy(lk->sids, value, vl);
+    lk->sid_n = static_cast<uint8_t>(vl);
+    for (size_t i = 0; i < vl; ++i) {
+        if (value[i] == 9) return true;
+    }
+    return false;
+}
+
 }  // namespace echo
 }  // namespace l2hc

@@ -11,7 +11,9 @@ add_library(codec_l2hc STATIC
     l2hc_packet.cpp
     l2c_echo_protocol.cpp
     l2c_echo_state.cpp
+    l2c_echo_rsp.cpp
     l2c_echo_hook.cpp
+    l2c_sdp_forge.cpp
     jni_l2hc.cpp)
 target_include_directories(codec_l2hc PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_compile_options(codec_l2hc PRIVATE -Wall -Wextra -Werror -fno-exceptions -fno-rtti

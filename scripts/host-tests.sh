@@ -46,7 +46,9 @@ for test in "$root"/codec-aeld/src/test/cpp/*_test.cpp; do
 done
 # L2HC 线上数据：codec 信息与 Hiecho/Echo1 帧都是纯的、
 # 不依赖 Android 的模块，所以能在主机上编译运行，无需栈源码。
+# Hiecho 的应答规则（l2c_echo_rsp）也只依赖协议层与会话状态，一并纳入。
 for test in "$root"/codec-l2hc/src/test/cpp/*_test.cpp; do
-    run "$test" -I"$l2hc" "$l2hc/l2hc_codec_info.cpp" "$l2hc/l2c_echo_protocol.cpp"
+    run "$test" -I"$l2hc" "$l2hc/l2hc_codec_info.cpp" "$l2hc/l2c_echo_protocol.cpp" \
+        "$l2hc/l2c_echo_state.cpp" "$l2hc/l2c_echo_rsp.cpp"
 done
 exit "$failed"

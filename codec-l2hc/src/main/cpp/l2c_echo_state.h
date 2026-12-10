@@ -28,6 +28,17 @@ struct Link {
     bool got_sdp;        // 对方发来了它的 Echo1 块
     bool negotiated;     // audio-SDP 交换完成
     Echo1 peer;          // 从这个对方解出的最后一个块
+
+    // —— 配对期的状态，移植自老项目 hiecho.c 的 hlink_t ——
+    //
+    uint8_t sids[10];    // 对端通告的 SID 列表
+    uint8_t sid_n;       // 列表长度
+    unsigned cap_asks;   // 我们主动问过几次对端的能力列表
+    bool cap_acked;      // 对端应答了我们的能力请求
+    bool sent_desc;      // 我们已经发出 msgid 35（设备描述）
+    bool sent_caps;      // 我们已经主动发出自己的 msgid 45 请求
+    uint8_t caps[13];    // 对端上报的音频能力（扁平化）
+    bool has_caps;       // 对端的能力值是有效的（否则用抓包得到的默认值）
 };
 
 class State {
@@ -49,6 +60,10 @@ public:
     void note_tx(const uint8_t* frame, size_t len);
     bool is_own_echo(const uint8_t* frame, size_t len);
 
+    // 记住最近一次完成音频 SDP 交换的链路。codec 选择路径用的是这个宽松形式
+    // （那一刻还没有地址）。
+    void note_negotiated(Link* lk);
+
     // 已解码帧总数，用于诊断。
     void note_req() { ++req_total_; }
     void note_rsp() { ++rsp_total_; }
@@ -64,6 +79,10 @@ private:
     unsigned req_total_;
     unsigned rsp_total_;
 };
+
+// 记下对端通告的 SID 列表。返回列表里有没有 SID 9 ——
+// msgid 35 的门控要靠它（华为那边也是卡在 SID 9 上）。
+bool note_sids(Link* lk, const uint8_t* value, size_t vl);
 
 }  // namespace echo
 }  // namespace l2hc
