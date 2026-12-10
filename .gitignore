@@ -25,6 +25,8 @@ keystore.properties
 
 # Local research material: device images, decompilation, captures, archived notes
 /out/
+# 现场抓包与日志快照（体积大，且每台设备都不一样）
+/work/
 
 # Editor / OS noise
 *.log

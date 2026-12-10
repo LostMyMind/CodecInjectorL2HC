@@ -29,21 +29,22 @@ constexpr uint32_t kBits = 24;
 constexpr uint32_t kBytesPerSample = kBits / 8;
 constexpr uint32_t kIntervalMs = 10;
 
-// 码率（kbps）。阶梯从高到低。线上的 0x0160 CIE 是*能力*声明，并不锁定
-// 实际码率，所以编码器速率可以在阶梯内变动而无需重协商 AVDTP。
-// 960 kbps 的准确值来自老项目从华为 P60 libbluetooth.so 的
-// L2hcV2A2dpVendorCodecBitrateString 逆向出的 8 档阶梯（960/640/528/320/256/192/144/96），
-// 并在这副 0x4C37 耳机上实测稳定；1500/UHD 是耳机侧不可达，960 是稳定上限。
+// 码率（kbps）。阶梯不是固定的，而是由*协商到的码率掩码*生成：
+// 掩码的档位表见 l2hc_codec_info.h（bit4..bit11 = 96/144/192/256/320/528/640/960）。
+// 耳机通告 0x0160 = {144,192,320}，所以阶梯就是 320/192/144。
 //
-// 开发者档位：0 = 自适应（从最高档起步，遇 ACL 拥塞沿阶梯降档，长时间干净后恢复），
-// 1/2/3/4 = 固定 960/640/320/192 kbps。
+// 为什么要绑在掩码上：线上宣告的码率字段是掩码，编码器必须落在掩码内。
+// 之前编码器固定跑 960 kbps，而宣告的是 0x0160（最高 320 kbps）——
+// 对方按 320 kbps 的解码器收到 960 kbps 的码流，只能出静音。
+// 参考抓包（华为真机 / 小米真机，都有声）里，实际流恰好是掩码里的最高档
+// 320 kbps：400 字节/帧，RTP 包 413 字节。
 //
-constexpr uint32_t kBitrateTop = 960;
-constexpr uint32_t kBitrateHigh = 640;
-constexpr uint32_t kBitrateMedium = 320;
-constexpr uint32_t kBitrateLow = 192;
-constexpr uint32_t kLadder[] = {kBitrateTop, kBitrateHigh, kBitrateMedium, kBitrateLow};
-constexpr uint32_t kLadderSize = sizeof(kLadder) / sizeof(kLadder[0]);
+// 开发者档位：0 = 自适应（从阶梯最高档起步，遇 ACL 拥塞沿阶梯降档，
+// 长时间干净后恢复），1/2/3/4 = 阶梯的第 1/2/3/4 档。
+// 阶梯来自对方的掩码，所以开发者选项里的档位永远合法。
+//
+uint16_t g_ladder[kBitrateLadderSize];
+uint32_t g_ladder_size = 0;
 
 // 自适应（档位 0）调参。源每 slot 写 10 ms 帧；一次 AVDT_WriteReq 失败
 // 意味着 ACL 写路径拥塞。持续失败就快速降档，长时间无失败才升一档。
@@ -53,15 +54,24 @@ constexpr uint32_t kAbrDownFails = 3;      // 窗口内 >=3 次失败 => 降档
 constexpr uint32_t kAbrUpTicks = 30;       // 30 秒零失败才允许升档
 constexpr uint64_t kAbrCooldownUs = 60ULL * 1000 * 1000;  // 降档后 60 秒冷却
 
-uint32_t bitrate_for_mode(uint32_t mode) {
-    switch (mode) {
-        case 1: return kBitrateTop;      // 960 kbps
-        case 2: return kBitrateHigh;     // 640 kbps
-        case 3: return kBitrateMedium;   // 320 kbps
-        case 4: return kBitrateLow;      // 192 kbps
-        case 0:
-        default: return kLadder[0];  // 自适应从最高档（960）起步
+// 阶梯没建起来（还没有协商结果）时的兜底：参考抓包的 320 kbps。
+constexpr uint32_t kFallbackBitrate = 320;
+
+// 用协商到的掩码重建阶梯。掩码为空时退回 320 kbps 一档。
+void build_ladder(uint16_t mask) {
+    g_ladder_size = static_cast<uint32_t>(bitrate_ladder(mask, g_ladder, kBitrateLadderSize));
+    if (g_ladder_size == 0) {
+        g_ladder[0] = static_cast<uint16_t>(kFallbackBitrate);
+        g_ladder_size = 1;
     }
+}
+
+uint32_t bitrate_for_mode(uint32_t mode) {
+    if (g_ladder_size == 0) return kFallbackBitrate;
+    // 档位 0 = 自适应，从最高档起步；1..4 = 阶梯的第 1..4 档。
+    uint32_t index = (mode == 0) ? 0 : (mode - 1);
+    if (index >= g_ladder_size) index = g_ladder_size - 1;
+    return g_ladder[index];
 }
 
 // 一个 10 ms 的 PCM 块，packed 24-bit 立体声。96 kHz 下是 960*2*3 = 5760
@@ -85,8 +95,8 @@ bool faulted;
 uint32_t quality_mode = 0;  // 原子：由控制线程写
 // 自适应码率状态（仅档位 0）。active_bitrate 是编码器实际运行的速率，
 // 也是 current_bitrate_bps() 上报的值。
-uint32_t active_bitrate = kBitrateTop;  // 原子
-uint32_t ladder_index = 0;              // kLadder 的索引
+uint32_t active_bitrate = kFallbackBitrate;  // 原子
+uint32_t ladder_index = 0;                   // g_ladder 的索引
 uint32_t abr_last_fail;                 // 上次评估时的 enqueue_fail() 快照
 uint64_t abr_last_eval;                 // 上次评估的单调时间
 uint32_t abr_clean_ticks;               // 连续无写失败的 1 秒窗口数
@@ -110,6 +120,7 @@ constexpr int32_t kToneAmplitude = 6000000;  // 24-bit 有符号峰值约 838860
 uint64_t tone_phase;                          // 累计采样数，保持相位连续
 uint32_t inject_logs;
 uint32_t raw_read_logs;
+uint32_t frame_logs;
 
 void fill_tone(uint8_t* dst, uint32_t frames, uint32_t rate) {
     const double step = 2.0 * 3.141592653589793 * 1000.0 / static_cast<double>(rate);
@@ -138,6 +149,7 @@ void reset() {
     abr_last_fail = 0;
     abr_clean_ticks = 0;
     abr_last_down = 0;
+    frame_logs = 0;
     packets.reset();
 }
 
@@ -145,9 +157,10 @@ void reset() {
 // 在任何帧边界都安全：只有压缩帧长度变化，PCM 块大小和 MTU 不变。
 //
 void apply_bitrate(uint32_t kbps) {
-    // 当 set_quality_mode() 在蓝牙打开 vendor 编码器之前运行时，
-    // 接受这个值作为期望速率，供 init() 稍后配置。
-    bool ok = vendor_ready()
+    // 编码器还没初始化时（frame_samples == 0）不要去配置 vendor 编码器：
+    // 那是 Java 层在建立连接前设置质量档位，采样率与帧长都还不完整，
+    // vendor 会直接拒绝。init() 之后会用同样的码率正式配置一次。
+    bool ok = (vendor_ready() && frame_samples != 0)
             ? vendor_configure(sample_rate, kBits, kChannels, frame_samples,
                                static_cast<int>(kbps))
             : true;
@@ -172,17 +185,17 @@ void abr_evaluate(uint64_t now) {
     abr_last_fail = fails;
     if (delta >= kAbrDownFails) {
         abr_clean_ticks = 0;
-        if (ladder_index + 1 < kLadderSize) {
+        if (ladder_index + 1 < g_ladder_size) {
             ++ladder_index;
             abr_last_down = now;
-            apply_bitrate(kLadder[ladder_index]);
+            apply_bitrate(g_ladder[ladder_index]);
         }
     } else if (delta == 0) {
         if (++abr_clean_ticks >= kAbrUpTicks &&
             (now - abr_last_down) >= kAbrCooldownUs && ladder_index > 0) {
             --ladder_index;
             abr_clean_ticks = 0;
-            apply_bitrate(kLadder[ladder_index]);
+            apply_bitrate(g_ladder[ladder_index]);
         }
     } else {
         abr_clean_ticks = 0;  // 少量失败：保持，既不升也不降
@@ -206,12 +219,21 @@ uint32_t codec_rate(void* codec) {
     // 而线上配置写的是 48 kHz。对方随后在约 4.5 秒时关闭码流。
     // parse() 会扫描 0xFF 标记，对带框和裸 12 字节布局都适用。
     //
-    if (!codec) return 48000;
     Info parsed;
-    if (!parse(port::codec_object::field(codec, port::codec_object::kOta), &parsed))
+    if (!codec || !parse(port::codec_object::field(codec, port::codec_object::kOta), &parsed))
         return 48000;
     // 只有真正的 96k 位才选 96k 编码器；48k 是默认。
     return (parsed.rate_mask & (kRate96kMask | kRate96kLegacyMask)) ? 96000 : 48000;
+}
+
+// 协商到的码率掩码。它和采样率来自同一块 CIE —— 线上宣告什么，
+// 编码器就必须在什么范围里跑。
+uint16_t codec_bitrate_mask(void* codec) {
+    if (!codec) return kDefaultBitrateMask;
+    Info parsed;
+    if (!parse(port::codec_object::field(codec, port::codec_object::kOta), &parsed))
+        return kDefaultBitrateMask;
+    return max_bitrate(parsed.bitrate) ? parsed.bitrate : kDefaultBitrateMask;
 }
 
 void init(const port::PeerParams* peer, void* codec, Read read, Enqueue write) {
@@ -221,6 +243,8 @@ void init(const port::PeerParams* peer, void* codec, Read read, Enqueue write) {
     frame_samples = sample_rate >= 88200 ? 960 : 480;
     block_bytes = frame_samples * kChannels * kBytesPerSample;
     const uint16_t mtu = peer && peer->mtu >= 128 ? peer->mtu : 672;
+    // 码率阶梯由协商到的掩码生成：编码器不会跑出宣告范围。
+    build_ladder(codec_bitrate_mask(codec));
     const uint32_t bitrate = bitrate_for_mode(__atomic_load_n(&quality_mode, __ATOMIC_RELAXED));
     if (!vendor_configure(sample_rate, static_cast<int>(kBits), static_cast<int>(kChannels),
                           static_cast<int>(frame_samples), static_cast<int>(bitrate))) {
@@ -237,6 +261,9 @@ void init(const port::PeerParams* peer, void* codec, Read read, Enqueue write) {
     __atomic_store_n(&active_bitrate, bitrate, __ATOMIC_RELAXED);
     reset();
     info("l2hc_encoder_init", static_cast<int>(sample_rate), static_cast<int>(frame_samples));
+    // 协商结果单独打一行，便于核对「宣告的」与「实跑的」是否一致。
+    info("l2hc_encoder_bitrate", static_cast<int>(bitrate),
+         static_cast<int>(codec_bitrate_mask(codec)));
 }
 
 uint64_t interval_ms() { return kIntervalMs; }
@@ -306,6 +333,17 @@ void send_frames(uint64_t /*timestamp_us*/) {
             faulted = true;
             info("l2hc_encode_error", size, 0);
             return;
+        }
+        // 帧长诊断：参考抓包里 48 kHz / 320 kbps 的帧正好是 400 字节
+        // （RTP 包 413 = 12 + 1 + 400）。对不上就说明编码器没按协商的码率工作。
+        // 同时打头几个字节：参考流的帧头是 5c 00 08 ...，格式一致才说明
+        // 耳机的解码器认得我们的码流。
+        if (frame_logs++ < 4) {
+            info("l2hc_frame_bytes", size, 0);
+            uint32_t head = 0;
+            for (uint32_t i = 0; i < 3 && i < static_cast<uint32_t>(size); ++i)
+                head = (head << 8) | out[i];
+            info("l2hc_frame_head", static_cast<int>(head), static_cast<int>(size));
         }
         if (!packets.emit(out, static_cast<size_t>(size), block_bytes, frame_samples)) {
             faulted = true;

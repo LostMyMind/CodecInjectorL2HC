@@ -379,9 +379,15 @@ bool route_codec_info(int32_t index, void* codec_id, uint8_t* caps, void* cfg,
     }
     if (cfg) {
         // btav_a2dp_codec_config_t：+8 / +12 / +16 处是 4 字节枚举。
-        // 0x08 = 96 kHz、0x02 = 24 bit、0x02 = stereo（L2HC / SSC 是 24-bit）。
+        // 0x02 = 48 kHz、0x02 = 24 bit、0x02 = stereo（L2HC / SSC 是 24-bit）。
+        //
+        // 采样率必须是编码器真正跑的那个。参考抓包（华为真机 / 小米真机，
+        // 都有声）里 L2HC 流是 48 kHz：RTP 时间戳步进 480、每包 413 字节。
+        // 这里原先报 0x08（96 kHz），HAL 就按 96 kHz 喂 PCM，编码器也按
+        // 96 kHz 配 —— 而耳机的 L2HC 解码器跑的是 48 kHz 那一档，
+        // 码流时间基对不上，症状就是「连上了、有握手、没声音」。
         uint8_t* c = static_cast<uint8_t*>(cfg);
-        const uint32_t rate = 0x08, bits = 0x02, channels = 0x02;
+        const uint32_t rate = 0x02, bits = 0x02, channels = 0x02;
         memcpy(c + 8, &rate, sizeof(rate));
         memcpy(c + 12, &bits, sizeof(bits));
         memcpy(c + 16, &channels, sizeof(channels));

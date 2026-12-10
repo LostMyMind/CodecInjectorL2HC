@@ -32,6 +32,25 @@ constexpr uint8_t kRate96kMask = 0x10;
 constexpr uint8_t kRate96kLegacyMask = 0x08;  // 旧的本地 capability 编码
 constexpr uint8_t kAnyUsableRate = kRate48kMask | kRate96kMask | kRate96kLegacyMask;
 
+// 华为 L2HC 的码率掩码是 16 位位图：档位从 bit4 到 bit11 依次是
+// 96 / 144 / 192 / 256 / 320 / 528 / 640 / 960 kbps。
+// 两个独立来源对这个映射给出同样的结论：
+//   - 耳机在 GET_CAPABILITIES 里通告 0x0160 = {144, 192, 320}；
+//   - 参考栈宣告过 0x0F70 = bit4..bit11 = 全部 8 档。
+// 0x0160 的三个置位正好落在 bit5/bit6/bit8 = {144,192,320}，0x0F70 覆盖
+// bit4..bit11，两个掩码同时成立当且仅当档位按上面的顺序排列。
+constexpr uint16_t kBitrateMaskFirst = 0x0010;  // bit4 = 96 kbps
+constexpr uint16_t kBitrateMaskLast = 0x0800;   // bit11 = 960 kbps
+constexpr size_t kBitrateLadderSize = 8;
+// 耳机实际通告的掩码：{144, 192, 320} kbps。对方没通告时用它兜底。
+constexpr uint16_t kDefaultBitrateMask = 0x0160;
+// 掩码里最高的一档码率（kbps）。掩码为空时返回 0。
+uint16_t max_bitrate(uint16_t mask);
+// 掩码里从高到低列出所有可用档位（kbps），返回写出的个数。
+size_t bitrate_ladder(uint16_t mask, uint16_t* out, size_t capacity);
+// 某档码率在掩码里对应的位；该档不在掩码里时返回 0。
+uint16_t bitrate_bit(uint16_t kbps);
+
 struct Info {
     uint16_t codec_id;
     uint8_t bits_code;

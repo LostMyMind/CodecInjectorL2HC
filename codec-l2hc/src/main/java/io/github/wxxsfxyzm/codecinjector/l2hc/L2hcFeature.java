@@ -28,7 +28,10 @@ import io.github.wxxsfxyzm.codecinjector.core.PortRuntime;
  */
 public final class L2hcFeature implements CodecFeature {
     // 16 是空闲的 UNKNOWN 源槽；5 是 LC3，19=LHDC V5，20=MIHC，21..29 是 sink。
-    static final CodecInfo CODEC = new CodecInfo(16, 0x0000004c37027dffL, "L2HC");
+    // priority 必须与 native 侧注册槽位时用的值一致（l2hc_codec.cpp 的 1200000）：
+    // 写成 CODEC_PRIORITY_HIGHEST 会让栈改走 offload 选择路径，vendor 编码器收不到
+    // PCM，音频退化成普通 AAC。
+    static final CodecInfo CODEC = new CodecInfo(16, 0x0000004c37027dffL, "L2HC", 1200000);
     private static final String TAG = "CodecInjector";
     private static volatile int qualityMode;
     // 蓝牙进程内共享的 Prefs：码率与采样率偏好都从它恢复，也由它写回。
@@ -49,25 +52,31 @@ public final class L2hcFeature implements CodecFeature {
     // 它（仿照原作者的 SSC UHQ hook）。这里只决定默认值。
     // it (mirroring the author's SSC UHQ hook). This only decides the default.
     private static final String PREF_RATE_96K = "rate_96k";
+    // 一次性迁移标记。旧版本把「96 kHz」当成默认，而 96 kHz 从未被证明能出声：
+    // 两份独立参考抓包（华为真机 26561 帧、小米真机 3977 帧，都有声）里的
+    // L2HC 流都是 48 kHz —— RTP 时间戳步进 480、每包 413 字节（= 320 kbps）。
+    // 升级后重置为 48 kHz；用户仍可在开发者选项「蓝牙音频采样率」里显式选 96 kHz，
+    // 那时走的是框架的显式请求路径，与这个兜底偏好无关。
+    private static final String PREF_RATE_96K_RESET = "rate_96k_reset";
+    // 质量档位的语义也变了：不再是固定的 960/640/320/192，而是*协商到的码率掩码里
+    // 的第 N 档*。这副耳机只通告 {144,192,320}，所以旧档位 2（640 kbps）在新语义下
+    // 会变成「第二档 = 192 kbps」，凭空掉一档。一次性重置为自适应（0）：自适应从
+    // 掩码里的最高档起步，也就是这副耳机的 320 kbps。
+    private static final String PREF_QUALITY_TIER_RESET = "quality_tier_reset";
     // 是否允许把框架层（Java / AVDTP-profile）的 current codec 切成 L2HC。
     //
-    // 默认关闭，这是有意为之，且不能改回去：
+    // 默认开启：框架层要显示 L2HC，MIUI 的蓝牙设置里也要能选到它。
     //
-    // 框架层 current codec 一旦变成 L2HC，MIUI 就无法为这条链路建立 A2DP
-    // 输出。实测（本机 HyperOS 4 / Android 17）：
-    //   · MIUI 音频策略库 libmiaudiopolicymanager.so 里只有 LHDC /
-    //     LHDC_LL / LHDC_SOFTWARE / OPUS_HI_RES，没有 L2HC；
-    //   · persist.bluetooth.a2dp_offload.cap = sbc-aac-aptx-aptxhd-ldac-lhdc-mihc，
-    //     不含 l2hc；
-    //   · policy 的 bt_a2dp_out 端口 Encoded formats 同样不含 L2HC。
-    // 于是 A2DP 设备不会被上报给 policy（Devices 段里没有带地址的
-    // bt_a2dp_out 条目，只有 bt_sco_out），所有播放请求回落到扬声器，
-    // 蓝牙栈也就不会建立 AVDTP 源流 —— 表现为「连了耳机却扬声器发声」。
+    // 前提是写偏好时必须带上正确的 codecType。之前这里只设了
+    // setExtendedCodecType()，codecType 字段仍是 CODEC_TYPE_DISABLED，
+    // 而 A2dpService.setCodecConfigPreference() 落盘时只取 getCodecType()。
+    // MIUI 于是收到「codec 未启用」，这条链路的 A2DP 输出设备不会上报给
+    // policy（Devices 段里没有带地址的 bt_a2dp_out 条目），播放全部回落
+    // 扬声器，栈也不会建立 AVDTP 源流，vendor 编码器拿不到 PCM。
+    // 修正见 BluetoothHost.codecConfig()。
     //
-    // L2HC 只需要存在于 AVDTP vendor 层：native 侧在对方通告 L2HC 时把
-    // 槽位优先级抬到 1200000（高于 AAC 的 2001），栈据此选 L2HC，并由
-    // native 在 SET_CONFIGURATION 时把 CIE 换成 0x4C37。框架层保持默认
-    // codec（AAC/SBC）即可，音频照样走 L2HC。
+    // 置 false 可退回「框架层不选 L2HC」的保守模式：音频照样走蓝牙，
+    // 但系统里显示的是默认 codec，没有 L2HC 徽标。
     private static final String PREF_FRAMEWORK_SELECT = "framework_select";
     // 采样率纠偏节流：per-device 冷却时间戳 + 每次连接的最大尝试次数。
     // 耳机长时间断开后 ROM 常以默认 48k 建链（栈无显式请求），偏好却是 96k。
@@ -166,13 +175,8 @@ public final class L2hcFeature implements CodecFeature {
                                     }
                                 }
                                 if (selected == null) throw new IllegalStateException("codec_not_selectable");
-                                host.setCodecConfigPreference(device, new BluetoothCodecConfig.Builder()
-                                        .setExtendedCodecType(selected.getExtendedCodecType())
-                                        .setCodecPriority(BluetoothCodecConfig.CODEC_PRIORITY_HIGHEST)
-                                        .setSampleRate(BluetoothCodecConfig.SAMPLE_RATE_96000)
-                                        .setBitsPerSample(selected.getBitsPerSample())
-                                        .setChannelMode(selected.getChannelMode())
-                                        .build());
+                                host.setCodecConfigPreference(device, BluetoothHost.codecConfig(
+                                        selected, BluetoothCodecConfig.SAMPLE_RATE_96000));
                                 } else {
                                     host.selectCodec(device, CODEC.index);
                                 }
@@ -289,13 +293,8 @@ public final class L2hcFeature implements CodecFeature {
             }
             for (BluetoothCodecConfig candidate : status.getCodecsSelectableCapabilities()) {
                 if (!CODEC.matches(candidate)) continue;
-                host.setCodecConfigPreference(device, new BluetoothCodecConfig.Builder()
-                        .setExtendedCodecType(candidate.getExtendedCodecType())
-                        .setCodecPriority(BluetoothCodecConfig.CODEC_PRIORITY_HIGHEST)
-                        .setSampleRate(BluetoothCodecConfig.SAMPLE_RATE_96000)
-                        .setBitsPerSample(candidate.getBitsPerSample())
-                        .setChannelMode(candidate.getChannelMode())
-                        .build());
+                host.setCodecConfigPreference(device, BluetoothHost.codecConfig(
+                        candidate, BluetoothCodecConfig.SAMPLE_RATE_96000));
                 return true;
             }
         } catch (Throwable error) {
@@ -304,9 +303,9 @@ public final class L2hcFeature implements CodecFeature {
         return false;
     }
 
-    /** 是否允许写框架层 codec 偏好。默认否，理由见 PREF_FRAMEWORK_SELECT。 */
+    /** 是否允许写框架层 codec 偏好。默认开启，理由见 PREF_FRAMEWORK_SELECT。 */
     private static boolean frameworkSelect(SharedPreferences current) {
-        return current != null && current.getBoolean(PREF_FRAMEWORK_SELECT, false);
+        return current == null || current.getBoolean(PREF_FRAMEWORK_SELECT, true);
     }
 
     private static void registerQuality(BluetoothHost host) {
@@ -329,11 +328,28 @@ public final class L2hcFeature implements CodecFeature {
             saved = migrated;
         }
         qualityMode = saved >= 0 && saved <= 4 ? saved : 0;
+        if (!restored.getBoolean(PREF_QUALITY_TIER_RESET, false)) {
+            // 档位语义从「固定 kbps」改成「掩码里的第 N 档」。旧值直接沿用会
+            // 凭空掉档（旧 2 = 640 kbps，新语义 = 第二档 = 192 kbps），
+            // 所以重置为自适应：从掩码最高档起步。
+            restored.edit().putBoolean(PREF_QUALITY_TIER_RESET, true)
+                    .putInt(PREF_QUALITY, 0).apply();
+            log("stage=l2hc_quality tier_reset=" + qualityMode + "->0");
+            qualityMode = 0;
+        }
         L2hcNative.nativeSetQualityMode(qualityMode);
         log("stage=l2hc_quality restored=" + qualityMode);
         // 兜底采样率偏好（默认 48 kHz）。系统下拉的每连接请求在 native 层
         // 优先，所以本值只在框架没有显式请求速率时生效。
         boolean rate96 = restored.getBoolean(PREF_RATE_96K, false);
+        if (!restored.getBoolean(PREF_RATE_96K_RESET, false)) {
+            // 旧值来自「96 kHz 默认开启」的实验期，而那一档从未被证明可用。
+            // 重置为 48 kHz（参考抓包里有声的那一档）。
+            restored.edit().putBoolean(PREF_RATE_96K, false)
+                    .putBoolean(PREF_RATE_96K_RESET, true).apply();
+            log("stage=l2hc_rate reset_96k=" + rate96 + " -> 0");
+            rate96 = false;
+        }
         L2hcNative.nativeSetRate96k(rate96);
         log("stage=l2hc_rate restored_96k=" + rate96);
 

@@ -116,7 +116,10 @@ final class SettingsCodecBridge {
                     if (codec == null) return chain.proceed();
                     Object store = storeField.get(chain.getThisObject());
                     store.getClass().getMethod("setCodecType", int.class).invoke(store, codec.index);
-                    store.getClass().getMethod("setCodecPriority", int.class).invoke(store, 1_000_000);
+                    // 用槽位自身的优先级，而不是 CODEC_PRIORITY_HIGHEST：vendor codec
+                    // 写成 HIGHEST 会让栈改走 offload 选择路径，我们的编码器收不到 PCM。
+                    store.getClass().getMethod("setCodecPriority", int.class)
+                            .invoke(store, codec.preferencePriority());
                     return null;
                 });
         Log.w(TAG, "stage=settings_codec event=list_installed");

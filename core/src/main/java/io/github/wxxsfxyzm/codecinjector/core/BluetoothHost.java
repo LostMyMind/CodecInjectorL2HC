@@ -85,6 +85,38 @@ public final class BluetoothHost {
         method.invoke(service, device, config);
     }
 
+    /**
+     * 以 selectable 里的配置为底稿，重建一份带指定采样率的 codec 偏好。
+     *
+     * 两处关键点：
+     *
+     * 1. 必须显式补上 codecType。BluetoothCodecConfig.Builder 的
+     *    setExtendedCodecType() 只填 extended 字段，codecType 字段仍是
+     *    CODEC_TYPE_DISABLED；而 A2dpService.setCodecConfigPreference() 落盘时
+     *    只取 getCodecType()。于是 MIUI 收到的是「codec 未启用」，这条链路的
+     *    A2DP 输出设备不会上报给 policy —— 连了耳机却从扬声器出声，栈也不
+     *    会建立 AVDTP 源流，vendor 编码器拿不到 PCM。
+     *
+     * 2. priority 取 max(CODEC_PRIORITY_HIGHEST, 槽位自身优先级)。标准 codec
+     *    用 HIGHEST 就够；vendor codec 必须用槽位自己的值（L2HC 是 1200000）——
+     *    写成 HIGHEST(1000000) 会让栈改走 offload 选择路径，我们的 vendor 编码器
+     *    收不到 PCM，音频退化成普通 AAC。
+     */
+    public static BluetoothCodecConfig codecConfig(BluetoothCodecConfig source, int sampleRate)
+            throws ReflectiveOperationException {
+        int priority = Math.max(BluetoothCodecConfig.CODEC_PRIORITY_HIGHEST,
+                source.getCodecPriority());
+        BluetoothCodecConfig.Builder builder = new BluetoothCodecConfig.Builder()
+                .setExtendedCodecType(source.getExtendedCodecType())
+                .setCodecPriority(priority)
+                .setSampleRate(sampleRate)
+                .setBitsPerSample(source.getBitsPerSample())
+                .setChannelMode(source.getChannelMode());
+        Method setCodecType = BluetoothCodecConfig.Builder.class.getMethod("setCodecType", int.class);
+        setCodecType.invoke(builder, source.getCodecType());
+        return builder.build();
+    }
+
     /** Selects the selectable codec with this stack index for the active device. */
     public void selectCodec(int index) throws ReflectiveOperationException {
         selectCodec(activeDevice(), index);
@@ -101,13 +133,7 @@ public final class BluetoothHost {
             }
         }
         if (selected == null) throw new IllegalStateException("codec_not_selectable");
-        setCodecConfigPreference(device, new BluetoothCodecConfig.Builder()
-                .setExtendedCodecType(selected.getExtendedCodecType())
-                .setCodecPriority(BluetoothCodecConfig.CODEC_PRIORITY_HIGHEST)
-                .setSampleRate(selected.getSampleRate())
-                .setBitsPerSample(selected.getBitsPerSample())
-                .setChannelMode(selected.getChannelMode())
-                .build());
+        setCodecConfigPreference(device, codecConfig(selected, selected.getSampleRate()));
         Log.w(TAG, "stage=codec_select requested=" + index);
     }
 

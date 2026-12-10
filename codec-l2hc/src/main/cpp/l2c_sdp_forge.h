@@ -11,10 +11,10 @@
 // 记录是按通用 SDP 骨架加上耳机点名要的那个 0xFFFF 属性拼出来的 —— 抓包就是
 // 检验：耳机从两个 SEP 变成四个，就是形状够用；不够就改 0xFFFF 的值。
 //
-// 时机。一条连接的第一帧 Hiecho 到来时注入。此时耳机的 SDP 查询已经做过，
-// AVDTP 还没开始，这是唯一还能改变耳机通告内容的时刻。不能在模块初始化时做：
-// SDP 数据库要等蓝牙进程起来一阵子才建好，那之前调 SDP_CreateRecord()
-// 会解引用空数据库。
+// 时机。蓝牙进程一启动就伪造，并每 200 ms 重试到成功为止（SDP 数据库要等
+// 蓝牙进程起来一阵子才建好，那之前调 SDP_CreateRecord() 会解引用空数据库）。
+// 必须在耳机做 SDP 查询之前写进去：耳机会查手机的 SDP 数据库找那条 0xFE35
+// 记录来决定要不要通告 L2HC。晚一步，第一次协商就只能落到 AAC。
 #ifndef L2HC_L2C_SDP_FORGE_H
 #define L2HC_L2C_SDP_FORGE_H
 
@@ -26,6 +26,9 @@ namespace echo {
 
 // 解析栈里的 SDP 数据库 API。返回解析到的符号个数（0..3）。
 int sdp_forge_install(const port::StackApi& stack);
+
+// 进程启动即调用：先试一次，失败则起后台线程重试。返回是否已安排好。
+bool sdp_forge_start_early();
 
 // 在第一帧 Hiecho 到来时调用。返回 true 表示记录已经写进数据库。
 bool sdp_forge_trigger();

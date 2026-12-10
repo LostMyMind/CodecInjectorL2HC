@@ -41,7 +41,40 @@ void serialize(const Info& in, uint8_t* out) {
     out[10] = static_cast<uint8_t>(in.bitrate & 0xff);
     out[11] = 0;
 }
+
+// 码率档位表：掩码的 bit4..bit11 依次对应这 8 档。
+constexpr uint16_t kBitrateKbps[kBitrateLadderSize] = {
+    96, 144, 192, 256, 320, 528, 640, 960,
+};
 }  // namespace
+
+uint16_t bitrate_bit(uint16_t kbps) {
+    for (size_t i = 0; i < kBitrateLadderSize; ++i) {
+        if (kBitrateKbps[i] == kbps)
+            return static_cast<uint16_t>(kBitrateMaskFirst << i);
+    }
+    return 0;
+}
+
+uint16_t max_bitrate(uint16_t mask) {
+    uint16_t best = 0;
+    for (size_t i = 0; i < kBitrateLadderSize; ++i) {
+        if ((mask & (kBitrateMaskFirst << i)) == 0) continue;
+        if (kBitrateKbps[i] > best) best = kBitrateKbps[i];
+    }
+    return best;
+}
+
+size_t bitrate_ladder(uint16_t mask, uint16_t* out, size_t capacity) {
+    size_t count = 0;
+    for (size_t i = kBitrateLadderSize; i-- > 0;) {
+        if ((mask & (kBitrateMaskFirst << i)) == 0) continue;
+        if (count >= capacity) break;
+        if (out) out[count] = kBitrateKbps[i];
+        ++count;
+    }
+    return count;
+}
 
 // 定位 L2HC CIE 的 0xFF vendor 标记。有两种形态：
 //   - 我们本地构造的 12 字节 capability：标记在 0，vendor 在 1
@@ -110,11 +143,12 @@ bool make_config(const uint8_t* peer, uint8_t* out, bool prefer_96k) {
         return false;
     // 只选一个 rate —— 与有声 SET_CONFIGURATION 抓包相同的单热形式
     // （0x04 / 0x0160）。绝不发 0x14（48|96）：早期用 0x14 加 0x0F70
-    // 码率掩码的尝试在约 32 帧后 ABORT。96 kHz 用纯 0x10 位加正常的
-    // 0x0160 码率，这正是参考栈在用户请求 96 kHz 时协商出的配置。
+    // 码率掩码的尝试在约 32 帧后 ABORT。
     //
-    // 优先级仿照原作者的 SSC UHQ hook：对方通告时尊重框架的显式
-    // 96 kHz 请求，否则停留在 48 kHz。
+    // 默认 48 kHz。两份独立的参考抓包（华为真机 26561 帧、小米真机 3977 帧，
+    // 都有声）里，L2HC 流都是 48 kHz：RTP 时间戳步进 480、包长 413 字节。
+    // 96 kHz 只有在框架显式请求（开发者选项「蓝牙音频采样率」）时才用 ——
+    // 耳机的能力里虽然有它，但没有一份证明它能出声的抓包。
     const uint8_t has96 = static_cast<uint8_t>(parsed.rate_mask & (kRate96kMask | kRate96kLegacyMask));
     uint8_t rate = 0;
     if (prefer_96k && has96) {
@@ -125,9 +159,18 @@ bool make_config(const uint8_t* peer, uint8_t* out, bool prefer_96k) {
         rate = (parsed.rate_mask & kRate96kMask) ? kRate96kMask : kRate96kLegacyMask;
     }
     if (!rate) return false;
-    // 0x0160 既匹配对方声明的码率掩码，也匹配有声 SET_CONFIGURATION 抓包。
-    // 之前的代码在这里写的是零。
-    serialize({kCodecL2hcV2, kBps24Code, rate, 0x0160}, out);
+    // 码率字段宣告的是*掩码*，不是单一码率 —— 参考抓包里耳机通告 0x0160，
+    // 手机在 SET_CONFIGURATION 里也宣告 0x0160，实际流跑的是掩码里的最高档
+    // 320 kbps（400 字节/帧 = 320 kbps，与 413 字节的 RTP 包完全吻合）。
+    //
+    // 关键：编码器必须落在宣告的掩码内。之前这里宣告 0x0160（{144,192,320}）
+    // 却让编码器跑 960 kbps —— 超出对方通告的范围，对方解不出来，
+    // 结果就是连上、握手成功、码流照发、耳机没声音。
+    //
+    // 宣告对方的掩码原样，编码器取掩码里的最高档。
+    uint16_t mask = parsed.bitrate;
+    if (!max_bitrate(mask)) mask = kDefaultBitrateMask;
+    serialize({kCodecL2hcV2, kBps24Code, rate, mask}, out);
     return true;
 }
 

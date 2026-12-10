@@ -366,6 +366,9 @@ void hook_data_cb(const void* addr, uint16_t len, uint8_t* data, uint16_t id) {
 void hook_conn_cb(uint8_t handle, const void* addr, uint8_t event, void* ctrl,
                   uint8_t scb_index) {
     if (g_enabled.load(std::memory_order_relaxed) && addr) {
+        // 兜底：后台重试线程可能已经放弃（SDP 服务起来得太晚）。
+        // AVDTP 建链时再试一次 —— 至少比第一帧 Hiecho 早。
+        sdp_forge_trigger();
         const uint8_t* bd = static_cast<const uint8_t*>(addr);
         Link* lk = state.link(bd, true, now_ms());
         if (lk && !lk->seen && !lk->sent_sdp && !lk->negotiated) {
@@ -439,9 +442,13 @@ bool install(const port::StackApi& stack) {
         }
     }
 
-        // SDP 数据库的 API。这三个符号是「配对期注入」的另一半：
-        // 少了它们，耳机的 0xFE35 查询仍然是零条记录。
+    // SDP 数据库的 API。这三个符号是「配对期注入」的另一半：
+    // 少了它们，耳机的 0xFE35 查询仍然是零条记录。
     sdp_forge_install(stack);
+    // 进程启动即伪造（失败则后台重试）。必须早于耳机的 SDP 查询 ——
+    // 否则第一次协商只会落到 AAC，之后再切 L2HC 就是重协商，
+    // 对端能力块与握手状态不同步，声音就会出问题。
+    sdp_forge_start_early();
 
     g_installed.store(true);
     port::info("echo_installed", 0, 0);
