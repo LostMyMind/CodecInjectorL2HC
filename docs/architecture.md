@@ -298,18 +298,22 @@ These are the concrete traps that came from assuming the SSC recipe would carry 
 - **Codec information** (`l2hc_codec_info`). The vendor-specific CIE carries vendor `0x027d`, codec
   `0x4c37`, 24-bit, a rate mask and a bitrate field (`0x0160`). On the wire it is wrapped in the
   AVDTP framing `0c 00` + 12-byte CIE; a bare CIE makes the stack treat SET_CONFIGURATION as empty and
-  drop the link after about 32 packets. The rate mask selects a single rate: `0x10` for 48 kHz, a
-  single-bit 96 kHz mask for 96 kHz. The older combined mask (`0x14`, bitrate `0x0F70`) is never sent
-  — it advertises a combination the earbud never declared and caused an ABORT.
-- **Rate selection** (`l2hc_codec_state`). The same predicate `prefer_96k_for()` is used both when
-  writing the selected CIE (`select_codec`) and when building the on-wire SET_CONFIGURATION
-  (`make_config_adapter`), so the two can never disagree. It reads the framework's request from
-  `kUser + 8` on the codec object: an explicit 48 kHz (`0x02`) or 96 kHz (`0x08`) request wins; with
-  no request it falls back to the saved preference (`rate_96k`, default 48 kHz). The request
-  `0x0a` is a mask meaning "either", not an explicit choice, so it is not persisted as a user
-  decision. Changing the system "Bluetooth audio sample rate" dropdown therefore renegotiates the
-  stream; the rate and encoder session are rebuilt end/start, and the RTP clock follows the new
-  frame size (480 or 960 samples), with no manual reconnect.
+  drop the link after about 32 packets. The rate mask is a single-hot Huawei bit field:
+  `0x02`=44.1 kHz, `0x04`=48 kHz, `0x08`=88.2 kHz, `0x10`=96 kHz (the old note calling `0x10`
+  "48 kHz" was wrong). A combined mask (`0x14` = 48|96, bitrate `0x0F70`) is never sent — it
+  advertises a combination the earbud never declared and caused an ABORT.
+- **Rate selection** (`l2hc_codec_state`, `l2hc_codec_info`). `select_codec()` and the SET_CONFIGURATION
+  adapter share one predicate `requested_rate_for()` so the chosen CIE and the on-wire rate can never
+  disagree. Four rates are supported end to end: the framework's explicit request in `kUser + 8` on
+  the codec object (AOSP `SAMPLE_RATE_*` bits `0x01`/`0x02`/`0x04`/`0x08` = 44.1/48/88.2/96 kHz) wins;
+  with no request it falls back to the saved preference in Hz, or 48 kHz when unset. Masks meaning
+  "either" (e.g. `0x0a`) are not explicit choices and are not persisted. The saved preference is a
+  plain Hz value (`rate_hz` in device-protected prefs), not a boolean: on first connect with no
+  preference it is initialised to the highest rate the peer declares, and thereafter the user's
+  choice is kept across reconnects. Changing the system "Bluetooth audio sample rate" dropdown
+  renegotiates the stream via AVDTP reconfigure; the Q6 `session_restart` hook rebuilds the HAL
+  session (workaround for MIUI's `Ignore calling startSession()`), and the RTP clock follows the new
+  frame size (480 samples for 44.1/48 kHz, 960 for 88.2/96 kHz).
 - **Encoder** (`l2hc_interface`, `l2hc_vendor`). The Huawei `libl2hcV2.so` encoder is shipped in the
   APK and loaded at runtime from the module's own `nativeLibraryDir` (with the usual system paths as
   fallbacks); no file is written to a system partition and no boot script is needed. The encoder is
@@ -333,10 +337,13 @@ These are the concrete traps that came from assuming the SSC recipe would carry 
   developer-options codec list and labelled on the device page. A "Bluetooth audio L2HC codec:
   playback quality" drop-down is inserted after SSC's quality item in the networking category; it
   anchors its order to SSC rather than re-ordering the whole category (two bridges share it). The
-  quality mode (`quality_mode`) and the 96 kHz preference (`rate_96k`) are kept in device-protected
-  preferences (`codecinjector_l2hc`) so they survive Bluetooth restarts, with a one-time migration
-  of the old 640/320/192 mode values. On connect, the codec is selected at highest priority once it
-  appears in the selectable list; auto-selection is a no-op when the peer does not offer L2HC.
+  quality mode (`quality_mode`) and the sample-rate preference in Hz (`rate_hz`, one of
+  44100/48000/88200/96000) are kept in device-protected preferences (`codecinjector_l2hc`) so they
+  survive Bluetooth restarts, with one-time migrations of the old 640/320/192 quality values and of
+  the old boolean `rate_96k` flag. On connect, the codec is selected at highest priority once it
+  appears in the selectable list; auto-selection is a no-op when the peer does not offer L2HC, and
+  it never writes the sample rate (that is handled by the switch / correction / first-default paths
+  to avoid racing a user-initiated rate change).
 
 ## Head tracking (`core`: `HeadYaw`, `HeadTracker`, `PoseLink`)
 

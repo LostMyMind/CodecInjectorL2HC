@@ -77,7 +77,6 @@ uint8_t s_payload[512];
 unsigned int s_cap_logs;
 unsigned int s_sid_logs;
 unsigned int s_echo_logs;
-unsigned int s_ack_logs;
 unsigned int s_at_logs;
 
 // msgid 35 的 mode 字段。老项目配置里是 1，华为真机发的也是 1。
@@ -298,11 +297,6 @@ void hook_data_cb(const void* addr, uint16_t len, uint8_t* data, uint16_t id) {
                         echo_response(bd, static_cast<int>(id), s_response,
                                       static_cast<uint16_t>(rlen));
                         state.note_tx(s_response, static_cast<size_t>(rlen));
-                        if (s_ack_logs < 16) {
-                            ++s_ack_logs;
-                            port::info("echo_rsp_sent", (data[1] << 8) | data[2],
-                                       static_cast<int>(rule));
-                        }
                         if (rule == kRuleEcho1 && s_echo_logs < 8) {
                             ++s_echo_logs;
                             port::info("echo_sdp_answered", id, rlen);

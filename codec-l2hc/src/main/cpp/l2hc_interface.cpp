@@ -180,9 +180,8 @@ uint64_t now_us() {
            static_cast<uint64_t>(ts.tv_nsec) / 1000ULL;
 }
 
-// 诊断计数：raw_fmq_read 证明取到了 PCM；frame_logs 记录帧长/帧头快照。
+// 周期性 pacing 遥测的帧计数（每 1024 帧打点一次）。
 uint32_t raw_read_logs;
-uint32_t frame_logs;
 
 void reset() {
     pcm_fill = 0;
@@ -194,7 +193,6 @@ void reset() {
     abr_last_fail = 0;
     abr_clean_ticks = 0;
     abr_last_down = 0;
-    frame_logs = 0;
     packets.reset();
 }
 
@@ -358,9 +356,7 @@ void send_frames(uint64_t /*timestamp_us*/) {
                 faulted = true;
                 return;
             }
-            // 诊断：偶尔记录一次原始 FMQ 读取，确认 PCM 真的被读到。
-            if (raw_read_logs++ < 4)
-                info("raw_fmq_read", static_cast<int>(got), static_cast<int>(want));
+            ++raw_read_logs;  // pacing 遥测的帧计数
             pcm_fill += got;
             if (pcm_fill < block_bytes) break;  // 真的短读：保留部分数据，不推进时钟
         }
@@ -372,17 +368,6 @@ void send_frames(uint64_t /*timestamp_us*/) {
             faulted = true;
             info("l2hc_encode_error", size, 0);
             return;
-        }
-        // 帧长诊断：参考抓包里 48 kHz / 320 kbps 的帧正好是 400 字节
-        // （RTP 包 413 = 12 + 1 + 400）。对不上就说明编码器没按协商的码率工作。
-        // 同时打头几个字节：参考流的帧头是 5c 00 08 ...，格式一致才说明
-        // 耳机的解码器认得我们的码流。
-        if (frame_logs++ < 4) {
-            info("l2hc_frame_bytes", size, 0);
-            uint32_t head = 0;
-            for (uint32_t i = 0; i < 3 && i < static_cast<uint32_t>(size); ++i)
-                head = (head << 8) | out[i];
-            info("l2hc_frame_head", static_cast<int>(head), static_cast<int>(size));
         }
         if (!packets.emit(out, static_cast<size_t>(size), block_bytes, frame_samples)) {
             faulted = true;

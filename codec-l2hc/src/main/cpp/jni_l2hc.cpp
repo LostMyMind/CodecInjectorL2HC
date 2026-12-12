@@ -25,12 +25,12 @@ Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeSetRateHz(JNIEnv*, 
                                                                        jint hz) {
     const uint32_t rate = hz > 0 ? static_cast<uint32_t>(hz) : 0;
     l2hc::set_rate_preference(rate);
-    // 让 codec_info 路由报出的 cfg 采样率跟随同一偏好，避免 cfg 与
-    // CIE/encoder 分裂（开发者选项显式请求 kUser+8 仍优先于本偏好）。
+    // 读回 native 归一化后的偏好（非法 Hz 已被 set_rate_preference 归 0），
+    // 让 codec_info 路由的 cfg 与 CIE/encoder 用同一个值，杜绝分裂。
     // 0（未设置）时用 48k 兜底，与 make_config_for_rate 的兜底一致。
-    const uint32_t cfg_rate = rate ? rate : 48000;
-    port::note_preferred_rate(cfg_rate);
-    port::info("l2hc_rate_hz_pref", static_cast<int>(rate), 0);
+    const uint32_t normalized = l2hc::preferred_rate();
+    port::note_preferred_rate(normalized ? normalized : 48000);
+    port::info("l2hc_rate_hz_pref", static_cast<int>(normalized), 0);
 }
 
 // 最近一次协商读到的栈显式速率请求（kUser+8 原值）：
