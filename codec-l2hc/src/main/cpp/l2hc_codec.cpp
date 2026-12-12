@@ -84,16 +84,16 @@ bool packet_timestamp(const uint8_t*, const uint8_t* data, uint32_t* timestamp) 
 }
 
 // CodecPlugin::make_config 适配器。核心把活的 A2dpCodecConfig 对象交给我们；
-// prefer_96k_for() 从中读取框架请求的采样率（开发者选项「蓝牙音频采样率」
-// 下拉会把值写进 kUser+8），判据与 select_codec() 完全一致，
+// requested_rate_for() 从中读取框架请求的采样率（开发者选项「蓝牙音频采样率」
+// 下拉把 AOSP SAMPLE_RATE 位写进 kUser+8），判据与 select_codec() 完全一致，
 // 保证选中的 CIE 和线上 SET_CONFIGURATION 永远一致。
 //
 bool make_config_adapter(const void* codec, const uint8_t* peer, uint8_t* result) {
-    const bool want96 = prefer_96k_for(codec);
-    // 把最终判据（显式 kUser+8 请求优先，否则持久化偏好）同步给 core 的
-    // codec_info 路由，让 cfg 报出的采样率与这里生成的 CIE 严格一致。
-    port::note_preferred_rate(want96 ? 96000 : 48000);
-    return make_config(peer, result, want96);
+    const uint32_t want_hz = requested_rate_for(codec);
+    // 把最终判据同步给 core 的 codec_info 路由，让 cfg 报出的采样率与
+    // 这里生成的 CIE 严格一致；无请求/不支持值回落到 48k。
+    port::note_preferred_rate(want_hz ? want_hz : 48000);
+    return make_config_for_rate(peer, result, want_hz);
 }
 
 const port::CodecPlugin kPlugin{

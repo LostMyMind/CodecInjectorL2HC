@@ -109,6 +109,26 @@ bool parse(const uint8_t* info, Info* out) {
     return true;
 }
 
+uint32_t rate_from_mask(uint8_t rate_mask) {
+    // 按优先级取最高档；单热掩码通常只有一位，多位置时取最高保证安全。
+    if (rate_mask & kRate96kMask) return 96000;
+    if (rate_mask & kRate88200Mask) return 88200;
+    if (rate_mask & kRate48kMask) return 48000;
+    if (rate_mask & kRate44100Mask) return 44100;
+    return 0;  // 32k(0x01) 等编码器不支持的值一律忽略
+}
+
+// 采样率 Hz -> CIE 单热掩码；编码器不支持的返回 0。
+uint8_t mask_from_rate(uint32_t hz) {
+    switch (hz) {
+        case 44100: return kRate44100Mask;
+        case 48000: return kRate48kMask;
+        case 88200: return kRate88200Mask;
+        case 96000: return kRate96kMask;
+        default: return 0;  // 192000/32000/22050 等不支持
+    }
+}
+
 bool supports_profile(const uint8_t* info) {
     Info parsed;
     return parse(info, &parsed) && parsed.codec_id == kCodecL2hcV2 &&
@@ -118,7 +138,10 @@ bool supports_profile(const uint8_t* info) {
 void make_capability(uint8_t* out) {
     // 保持本地 12 字节形状（标记在 0、rate 在字节 8），让 codec object
     // 和 codec_rate() 与现有注册逻辑保持一致。
-    serialize({kCodecL2hcV2, kBps24Code, kRate96kLegacyMask, 0}, out);
+    // 旧代码写 kRate96kLegacyMask(0x08)，但 0x08 实为 88200 —— 等于错误地
+    // 向栈宣告 88.2k 能力。改为 48k(0x04)：这副耳机实际声明 48|96，48k
+    // 是有抓包证明能出声的默认档；96k 仍由 set_audio() 的能力位单独宣告。
+    serialize({kCodecL2hcV2, kBps24Code, kRate48kMask, 0}, out);
 }
 
 void make_config_cie(uint8_t* out) {
@@ -136,27 +159,29 @@ void make_config_cie(uint8_t* out) {
     serialize({kCodecL2hcV2, kBps24Code, kRate48kMask, 0x0160}, out);
 }
 
-bool make_config(const uint8_t* peer, uint8_t* out, bool prefer_96k) {
+bool make_config_for_rate(const uint8_t* peer, uint8_t* out, uint32_t want_hz) {
     Info parsed;
     if (!parse(peer, &parsed) || parsed.codec_id != kCodecL2hcV2 ||
         parsed.bits_code != kBps24Code)
         return false;
-    // 只选一个 rate —— 与有声 SET_CONFIGURATION 抓包相同的单热形式
-    // （0x04 / 0x0160）。绝不发 0x14（48|96）：早期用 0x14 加 0x0F70
-    // 码率掩码的尝试在约 32 帧后 ABORT。
+    // 只选一个 rate —— 与有声 SET_CONFIGURATION 抓包相同的单热形式。
+    // 绝不发多位掩码：早期用 0x14 加 0x0F70 的尝试在约 32 帧后 ABORT。
     //
-    // 默认 48 kHz。两份独立的参考抓包（华为真机 26561 帧、小米真机 3977 帧，
-    // 都有声）里，L2HC 流都是 48 kHz：RTP 时间戳步进 480、包长 413 字节。
-    // 96 kHz 只有在框架显式请求（开发者选项「蓝牙音频采样率」）时才用 ——
-    // 耳机的能力里虽然有它，但没有一份证明它能出声的抓包。
-    const uint8_t has96 = static_cast<uint8_t>(parsed.rate_mask & (kRate96kMask | kRate96kLegacyMask));
+    // 优先级：框架显式请求（want_hz）且在对方声明+编码器支持范围内 → 用它；
+    // 否则按 48k > 88.2k > 44.1k > 96k 取对方声明的档位（48k 有两份真机有声抓包）。
+    // 192000 等不支持值由 mask_from_rate 返回 0，自然被忽略。
+    uint8_t want_mask = mask_from_rate(want_hz);
     uint8_t rate = 0;
-    if (prefer_96k && has96) {
-        rate = (parsed.rate_mask & kRate96kMask) ? kRate96kMask : kRate96kLegacyMask;
+    if (want_mask && (parsed.rate_mask & want_mask)) {
+        rate = want_mask;  // 用户显式选的档，耳机也声明了
     } else if (parsed.rate_mask & kRate48kMask) {
         rate = kRate48kMask;
-    } else if (has96) {
-        rate = (parsed.rate_mask & kRate96kMask) ? kRate96kMask : kRate96kLegacyMask;
+    } else if (parsed.rate_mask & kRate88200Mask) {
+        rate = kRate88200Mask;
+    } else if (parsed.rate_mask & kRate44100Mask) {
+        rate = kRate44100Mask;
+    } else if (parsed.rate_mask & kRate96kMask) {
+        rate = kRate96kMask;
     }
     if (!rate) return false;
     // 码率字段宣告的是*掩码*，不是单一码率 —— 参考抓包里耳机通告 0x0160，
@@ -172,6 +197,10 @@ bool make_config(const uint8_t* peer, uint8_t* out, bool prefer_96k) {
     if (!max_bitrate(mask)) mask = kDefaultBitrateMask;
     serialize({kCodecL2hcV2, kBps24Code, rate, mask}, out);
     return true;
+}
+
+bool make_config(const uint8_t* peer, uint8_t* out, bool prefer_96k) {
+    return make_config_for_rate(peer, out, prefer_96k ? 96000 : 0);
 }
 
 }  // namespace l2hc

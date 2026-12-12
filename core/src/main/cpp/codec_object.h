@@ -21,7 +21,10 @@ constexpr size_t kOta = 0x178;
 constexpr size_t kPeerCapability = 0x1a5;
 constexpr size_t kPeerConfig = 0x1d2;
 
+// BluetoothCodecConfig sample-rate bits (AOSP SAMPLE_RATE_*).
+constexpr uint32_t kRate44100 = 0x01;
 constexpr uint32_t kRate48k = 0x02;
+constexpr uint32_t kRate88200 = 0x04;
 constexpr uint32_t kRate96k = 0x08;
 constexpr uint32_t kBits16 = 0x01;
 constexpr uint32_t kBits24 = 0x02;

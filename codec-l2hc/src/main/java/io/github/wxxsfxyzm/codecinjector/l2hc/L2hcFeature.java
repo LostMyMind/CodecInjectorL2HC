@@ -79,6 +79,15 @@ public final class L2hcFeature implements CodecFeature {
     private static final Map<String, Long> reconnectQuietUntil = new ConcurrentHashMap<>();
     private static final long RATE_RENEGO_COOLDOWN_MS = 4000L;
     private static final long RECONNECT_QUIET_MS = 3000L;
+    // reconfig 优先：显式切采样率后先给协议栈一段自愈窗口，poll 帧输出是否恢复。
+    // 实测 reconfig+session_restart 约 0.8s 恢复且切换成功，比物理重连（2-3s）更快。
+    // 只有窗口内帧一直停滞（ROM 停了 PCM 线程没恢复）才降级物理重连。
+    private static final long RECONFIG_OBSERVE_MS = 1800L;   // 观察窗口总长
+    private static final long RECONFIG_POLL_MS = 150L;       // 轮询间隔
+    private static final int RECONFIG_FRAME_ALIVE_MS = 120;  // 距上帧 <=120ms 视为在出帧
+    // 正在观察 reconfig 是否自愈的设备（避免重复投递观察任务）。
+    private static final java.util.Set<String> reconfigObserving =
+            ConcurrentHashMap.newKeySet();
 
     @Override public CodecInfo codec() {
         return CODEC;
@@ -183,30 +192,68 @@ public final class L2hcFeature implements CodecFeature {
                         + " rate=" + rate + " request=" + request);
                 return;
             }
-            // 先把偏好同步到用户刚选的速率：重连后 autoSelect 会读 PREF_RATE_96K
-            // 决定按哪种速率建链。若不同步，重连仍按旧偏好（例：切 48k 时偏好
-            // 还是 96k）建链，等于白断。
+            // 先把偏好同步到用户刚选的速率：无论走 reconfig 自愈还是物理重连，
+            // 都要让 native/autoSelect 按用户刚选的速率建链。
             // request 2 = SAMPLE_RATE_48000 → want96=false；8 = 96000 → true。
             boolean want96 = request == 8;
             setRatePreference(want96);
             log("stage=l2hc_rate switch_pref_updated addr=" + addr + " want96=" + want96);
 
-            // 单次触发：先标记 pending + 冷却，后面的 callback 全部被挡。
             rateRenegoAt.put(addr, now);
-            pendingReconnect.add(addr);
-            log("stage=l2hc_rate switch_reconnect addr=" + addr + " from=" + prev
+            if (!reconfigObserving.add(addr)) return;  // 已在观察窗口内
+            log("stage=l2hc_rate switch_observe_start addr=" + addr + " from=" + prev
                     + " to=" + rate + " request=" + request);
             final BluetoothDevice target = device;
-            host.handler.postDelayed(() -> {
-                try {
-                    host.disconnectA2dp(target);
-                    log("stage=l2hc_rate reconnect_disconnect_sent addr=" + addr);
-                } catch (Throwable error) {
-                    // 断连失败：清 pending，回退到不动作，绝不重试造成震荡。
-                    pendingReconnect.remove(addr);
-                    log("stage=l2hc_rate reconnect_disconnect_error=" + error);
+
+            // reconfig 优先：poll 帧输出。只要验收窗口内出现持续出帧，就判定
+            // reconfig 自愈成功，跳过物理重连（更快、无断连感）。只有帧一直停滞
+            // 才降级到物理断连重连这条更慢但更彻底的兜底路径。
+            final long[] aliveStreak = {0};
+            final int[] polls = {0};
+            final int maxPolls = (int) (RECONFIG_OBSERVE_MS / RECONFIG_POLL_MS);
+            Runnable observe = new Runnable() {
+                @Override public void run() {
+                    if (!reconfigObserving.contains(addr)) return;  // 已被其它路径清理
+                    int since = 0;
+                    try { since = L2hcNative.nativeMsSinceLastFrame(); }
+                    catch (Throwable ignored) { since = 0x7fffffff; }
+                    // 设备可能已断开：这时未曾出帧，交给连接监听处理，不再观察。
+                    if (since <= RECONFIG_FRAME_ALIVE_MS) {
+                        aliveStreak[0]++;
+                    } else {
+                        aliveStreak[0] = 0;
+                    }
+                    polls[0]++;
+                    // 连续若干次都在出帧 → reconfig 自愈成功。
+                    if (aliveStreak[0] >= 3) {
+                        reconfigObserving.remove(addr);
+                        reconnectQuietUntil.put(addr,
+                                System.currentTimeMillis() + RECONNECT_QUIET_MS);
+                        log("stage=l2hc_rate switch_reconfig_ok addr=" + addr
+                                + " polls=" + polls[0] + " skip_physical_reconnect=1");
+                        return;
+                    }
+                    if (polls[0] >= maxPolls) {
+                        // 超时仍无帧 → 帧停滞，降级物理重连。
+                        reconfigObserving.remove(addr);
+                        log("stage=l2hc_rate switch_reconfig_stalled addr=" + addr
+                                + " polls=" + polls[0] + " last_frame_age_ms=" + since
+                                + " fallback=physical_reconnect");
+                        pendingReconnect.add(addr);
+                        try {
+                            host.disconnectA2dp(target);
+                            log("stage=l2hc_rate reconnect_disconnect_sent addr=" + addr);
+                        } catch (Throwable error) {
+                            // 断连失败：清 pending，回退到不动作，绝不重试造成震荡。
+                            pendingReconnect.remove(addr);
+                            log("stage=l2hc_rate reconnect_disconnect_error=" + error);
+                        }
+                        return;
+                    }
+                    host.handler.postDelayed(this, RECONFIG_POLL_MS);
                 }
-            }, 150);
+            };
+            host.handler.postDelayed(observe, RECONFIG_POLL_MS);
         });
 
         host.addConnectionListener((device, state) -> {
@@ -216,6 +263,8 @@ public final class L2hcFeature implements CodecFeature {
                 // 断连后清基线：重连后重建，避免把连接瞬态当切换。
                 // 注意不清 rateRenegoAt（冷却），避免重连瞬态立刻二次触发。
                 lastSeenRate.remove(addr);
+                // 观察窗口内设备断开：清掉观察标记，避免残留挡住下次切换。
+                reconfigObserving.remove(addr);
                 if (pendingReconnect.contains(addr)) {
                     log("stage=l2hc_rate reconnect_disconnected addr=" + addr);
                     // 延迟回连，给栈一点时间完成断开清理。
@@ -528,6 +577,9 @@ public final class L2hcFeature implements CodecFeature {
                 // 把持久化的 96k 偏好清掉，下次重连就回 48k（12-09 根因）。
                 // 显式请求以 native 在协商路径记录的值为准确实反映栈写入。
                 int request = L2hcNative.nativeLastRateRequest();
+                // 1=44.1k/4=88.2k 由 native 的 make_config_for_rate 直接按 CIE 处理，
+                // 不走这套围绕 48/96 的偏好纠偏/物理重连逻辑；明确跳过，避免误纠偏。
+                if (request == 1 || request == 4) return;
                 boolean explicitRequest = request == 2 || request == 8;
                 final String addr = device.getAddress();
                 boolean prefer96 = restored.getBoolean(PREF_RATE_96K, false);

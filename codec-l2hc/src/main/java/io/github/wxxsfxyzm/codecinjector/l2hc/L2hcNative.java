@@ -43,4 +43,10 @@ final class L2hcNative {
 
     /** 当前自适应实际码率（kbps），0 表示还没有起流。 */
     static native int nativeActiveBitrateKbps();
+
+    /**
+     * 距最近一帧实际输出的毫秒数；从未出帧返回一个很大的值。
+     * 采样率切换后用它判断 reconfig 是否让音频恢复：帧持续输出则不必物理重连。
+     */
+    static native int nativeMsSinceLastFrame();
 }

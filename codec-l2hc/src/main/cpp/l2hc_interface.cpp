@@ -45,6 +45,11 @@ constexpr uint32_t kIntervalMs = 10;
 uint16_t g_ladder[kBitrateLadderSize];
 uint32_t g_ladder_size = 0;
 
+// 最近一次成功 emit 一帧的单调时刻（微秒，0=从未出帧）。
+// 供 Java 判断采样率切换后 reconfig 是否自愈：若切完后持续有新帧，
+// 说明音频已恢复，不必再走物理断连重连（后者中断 2-3 秒更慢）。
+uint64_t g_last_emit_us = 0;
+
 // 自适应（档位 0）调参。源每 slot 写 10 ms 帧；一次 AVDT_WriteReq 失败
 // 意味着 ACL 写路径拥塞。持续失败就快速降档，长时间无失败才升一档。
 //
@@ -262,8 +267,10 @@ uint32_t codec_rate(void* codec) {
     Info parsed;
     if (!codec || !parse(port::codec_object::field(codec, port::codec_object::kOta), &parsed))
         return 48000;
-    // 只有真正的 96k 位才选 96k 编码器；48k 是默认。
-    return (parsed.rate_mask & (kRate96kMask | kRate96kLegacyMask)) ? 96000 : 48000;
+    // 按 CIE 单热掩码精确翻译 4 档（44100/48000/88200/96000）；
+    // 不支持的位（如 0x01=32k）或解析失败回落到 48k。
+    uint32_t rate = rate_from_mask(parsed.rate_mask);
+    return rate ? rate : 48000;
 }
 
 // 协商到的码率掩码。它和采样率来自同一块 CIE —— 线上宣告什么，
@@ -383,6 +390,7 @@ void send_frames(uint64_t /*timestamp_us*/) {
             return;
         }
         ++emitted;
+        __atomic_store_n(&g_last_emit_us, now, __ATOMIC_RELAXED);
     }
 
     // 按实际上线的帧数推进。如果 PCM 短读让我们提前停下，
@@ -454,6 +462,18 @@ uint32_t bitrate_for_display_mode(uint32_t mode) {
 
 uint32_t active_bitrate_kbps() {
     return __atomic_load_n(&active_bitrate, __ATOMIC_RELAXED);
+}
+
+// 距最近一帧输出的毫秒数；从未出帧返回 0xffffffff。
+// Java 在采样率切换后轮询：数值持续很小说明 reconfig 已自愈，
+// 长时间不回落说明栈停了 PCM 采集线程、需要物理重连兜底。
+uint32_t ms_since_last_frame() {
+    const uint64_t last = __atomic_load_n(&g_last_emit_us, __ATOMIC_RELAXED);
+    if (last == 0) return 0xffffffffu;
+    const uint64_t now = now_us();
+    if (now <= last) return 0;
+    const uint64_t delta_ms = (now - last) / 1000;
+    return delta_ms > 0xffffffffull ? 0xffffffffu : static_cast<uint32_t>(delta_ms);
 }
 
 const port::EncoderInterface* bind(const port::StackApi& stack) {

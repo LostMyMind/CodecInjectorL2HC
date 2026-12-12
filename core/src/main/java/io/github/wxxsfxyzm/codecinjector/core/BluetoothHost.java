@@ -99,40 +99,95 @@ public final class BluetoothHost {
     }
 
     /**
+     * 动态解析 A2dpService 上的单参数 A2DP 连接方法（connect / disconnect）。
+     *
+     * 不硬编码方法名：ROM 可能在 AOSP 基础上重命名这些方法（与本项目其它 hook
+     * 改用 DexKit 特征定位的动机相同）。按签名特征查找——返回 void、恰好一个
+     * BluetoothDevice 参数、方法名精确等于 wanted（connect/disconnect）。
+     * 先试精确签名（绝大多数 ROM 命中、零歧义），失败再遍历类继承树做特征匹配。
+     * 结果按类名缓存，解析失败返回 null，由调用方记日志且不动作。
+     */
+    private static boolean isConnectReturn(Method m) {
+        Class<?> r = m.getReturnType();
+        return r == void.class || r == boolean.class;
+    }
+
+    private Method resolveA2dpConnectMethod(Object service, String wanted) {
+        Class<?> cls = service.getClass();
+        // 精确签名优先。AOSP A2dpService.connect/disconnect 返回 boolean，
+        // 不是 void —— 旧代码要求 void 导致方法明明存在却被跳过（重连静默失败）。
+        try {
+            Method exact = cls.getDeclaredMethod(wanted, BluetoothDevice.class);
+            if (isConnectReturn(exact)) {
+                exact.setAccessible(true);
+                return exact;
+            }
+        } catch (NoSuchMethodException ignored) {
+            // 落到特征匹配。
+        }
+        // 特征匹配：方法名精确、单参 BluetoothDevice、返回 void 或 boolean。
+        for (Class<?> c = cls; c != null; c = c.getSuperclass()) {
+            for (Method m : c.getDeclaredMethods()) {
+                if (!m.getName().equals(wanted)) continue;
+                if (!isConnectReturn(m)) continue;
+                Class<?>[] params = m.getParameterTypes();
+                if (params.length != 1 || params[0] != BluetoothDevice.class) continue;
+                m.setAccessible(true);
+                Log.w(TAG, "stage=a2dp_method event=resolved name=" + wanted
+                        + " owner=" + c.getName() + " ret=" + m.getReturnType().getSimpleName());
+                return m;
+            }
+        }
+        // 找不到时把类上所有方法打出来，便于定位 ROM 把连接方法改成了什么名字。
+        StringBuilder all = new StringBuilder();
+        for (Class<?> k = cls; k != null; k = k.getSuperclass()) {
+            all.append('[').append(k.getSimpleName()).append(':');
+            for (Method m : k.getDeclaredMethods()) all.append(' ').append(m.getName());
+            all.append(']');
+        }
+        Log.w(TAG, "stage=a2dp_method event=not_found name=" + wanted
+                + " methods=" + all);
+        return null;
+    }
+
+    /**
      * 断开指定设备的 A2DP 连接。只在用户显式切采样率、且该设备是 L2HC 当前
-     * active device 时由调用方触发。方法名按 AOSP A2dpService 约定用反射查找；
-     * 找不到时抛异常，调用方会记日志，不会误伤其它设备。
+     * active device 时由调用方触发。方法动态解析，找不到时抛异常，
+     * 调用方会记日志，不会误伤其它设备。
      */
     public void disconnectA2dp(BluetoothDevice device) throws ReflectiveOperationException {
         Object service = a2dpService();
-        Method method = service.getClass().getDeclaredMethod("disconnect", BluetoothDevice.class);
-        method.setAccessible(true);
+        Method method = resolveA2dpConnectMethod(service, "disconnect");
+        if (method == null) throw new NoSuchMethodException("A2dpService.disconnect(BluetoothDevice)");
         method.invoke(service, device);
     }
 
-    /** 回连指定设备的 A2DP 连接。 */
+    /** 回连指定设备的 A2DP 连接（方法动态解析）。 */
     public void connectA2dp(BluetoothDevice device) throws ReflectiveOperationException {
         Object service = a2dpService();
-        Method method = service.getClass().getDeclaredMethod("connect", BluetoothDevice.class);
-        method.setAccessible(true);
+        Method method = resolveA2dpConnectMethod(service, "connect");
+        if (method == null) throw new NoSuchMethodException("A2dpService.connect(BluetoothDevice)");
         method.invoke(service, device);
     }
 
-    /** 一次性诊断：列出 A2dpService 上 connect/disconnect 相关方法，便于确认 API。 */
+    /** 一次性诊断：列出 A2dpService 类及父类上所有含 connect 的方法，便于确认 API。 */
     public String describeA2dpMethods() {
         try {
             Object service = a2dpService();
+            if (service == null) return "describe_error=null_service";
             StringBuilder sb = new StringBuilder(service.getClass().getName()).append(':');
-            for (Method m : service.getClass().getMethods()) {
-                String n = m.getName();
-                if (n.equalsIgnoreCase("connect") || n.equalsIgnoreCase("disconnect")) {
-                    sb.append(' ').append(n).append('(');
-                    Class<?>[] p = m.getParameterTypes();
-                    for (int i = 0; i < p.length; i++) {
-                        if (i > 0) sb.append(',');
-                        sb.append(p[i].getSimpleName());
+            for (Class<?> c = service.getClass(); c != null; c = c.getSuperclass()) {
+                for (Method m : c.getDeclaredMethods()) {
+                    String n = m.getName();
+                    if (n.toLowerCase().contains("connect")) {
+                        sb.append(' ').append(c.getSimpleName()).append('.').append(n).append('(');
+                        Class<?>[] p = m.getParameterTypes();
+                        for (int i = 0; i < p.length; i++) {
+                            if (i > 0) sb.append(',');
+                            sb.append(p[i].getSimpleName());
+                        }
+                        sb.append(')');
                     }
-                    sb.append(')');
                 }
             }
             return sb.toString();

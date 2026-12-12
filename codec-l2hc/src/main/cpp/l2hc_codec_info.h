@@ -24,13 +24,26 @@ constexpr uint32_t kVendorHuawei = 0x027d;
 constexpr uint16_t kCodecL2hcV2 = 0x4c37;
 constexpr uint16_t kCodecL2hcV1 = 0x4c37;  // 占位：V1 id 在设备上电时填入
 constexpr uint8_t kBps24Code = 0x02;       // L2HC_BPS_CODE_24
-// 华为单热 rate 位（来自 L2HC_FREQ_*）：48 kHz = 0x04、96 kHz = 0x10。
-// 对方通告 0x14（48|96）。本地 CIE 保留旧的 0x08 形状以
-// 保持注册逻辑不变；读取对方时两种形状都接受。
+// 华为单热 rate 位（L2HC_SAMPLING_FREQ_*，与 Linux clean-room 实现及
+// p60p 固件采样率表 @0xc7a48={44100,48000,88200,96000} 一致）：
+//   44100=0x02  48000=0x04  88200=0x08  96000=0x10
+// 编码器 libl2hcV2.so 的 CheckEncParam 只接受这四档（192000/32000 被拒）。
+// 这副耳机 CIE 通告 0x14 = 48000|96000，故只有 48/96 真正生效；
+// 44.1/88.2 的位定义补齐后，声明了它们的耳机也能正确识别。
+// 注意：旧代码把 0x08 误标为「legacy 96k」，实际它是 88200。
+constexpr uint8_t kRate44100Mask = 0x02;
 constexpr uint8_t kRate48kMask = 0x04;
+constexpr uint8_t kRate88200Mask = 0x08;
 constexpr uint8_t kRate96kMask = 0x10;
-constexpr uint8_t kRate96kLegacyMask = 0x08;  // 旧的本地 capability 编码
-constexpr uint8_t kAnyUsableRate = kRate48kMask | kRate96kMask | kRate96kLegacyMask;
+// 编码器/协议实际支持的全部采样率位（32000=0x01 编码器拒绝，不列入）。
+constexpr uint8_t kAnyUsableRate =
+        kRate44100Mask | kRate48kMask | kRate88200Mask | kRate96kMask;
+
+// 把 CIE 单热 rate 掩码翻译成实际采样率（Hz）；不支持/未声明返回 0。
+// 多个位置同时置位时按 96k→88.2k→48k→44.1k 优先级取最高。
+uint32_t rate_from_mask(uint8_t rate_mask);
+// 采样率 Hz -> CIE 单热掩码；不支持的（含 192000）返回 0。
+uint8_t mask_from_rate(uint32_t hz);
 
 // 华为 L2HC 的码率掩码是 16 位位图：档位从 bit4 到 bit11 依次是
 // 96 / 144 / 192 / 256 / 320 / 528 / 640 / 960 kbps。
@@ -71,9 +84,11 @@ void make_capability(uint8_t* out);
 // 都必须是合法、可协商的配置。
 void make_config_cie(uint8_t* out);
 // 该 profile 的配置；对方不支持时返回 false。
-// `prefer_96k` 在对方通告时选 96 kHz CIE，否则选 48 kHz
-// （这副耳机稳定跑的速率）。仿照框架的用户采样率请求，
-// 与原作者 SSC UHQ hook 读 kUser+8 的方式一致。
+// want_hz：框架显式请求的采样率（44100/48000/88200/96000，0=无请求）。
+// 只有在对方 CIE 声明了该档时才采用；192000 等编码器不支持的值被忽略。
+// 无请求时回落到对方声明的 48k > 88.2k > 44.1k > 96k。
+bool make_config_for_rate(const uint8_t* peer, uint8_t* out, uint32_t want_hz);
+// 兼容旧重载：prefer_96k=true 等价 want_hz=96000，false 等价无请求。
 bool make_config(const uint8_t* peer, uint8_t* out, bool prefer_96k);
 
 }  // namespace l2hc

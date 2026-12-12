@@ -51,10 +51,30 @@ bool init_codec(void* object) {
     return true;
 }
 
+// 把耳机 CIE 的单热 rate 掩码翻译成栈侧 BluetoothCodecConfig 采样率位，
+// 只登记编码器真正支持的 4 档；192k/32k 等不支持值自然被排除。
+static uint32_t stack_rates_from_peer(const uint8_t* peer) {
+    Info info;
+    if (!peer || !parse(peer, &info)) return kRate48k;
+    uint32_t rates = 0;
+    const uint32_t hz = rate_from_mask(info.rate_mask);
+    if (hz == 44100) rates = kRate44100;
+    else if (hz == 48000) rates = kRate48k;
+    else if (hz == 88200) rates = kRate88200;
+    else if (hz == 96000) rates = kRate96k;
+    // 多位置位时按实际声明逐位登记（正常单热只有一位）。
+    if (info.rate_mask & kRate44100Mask) rates |= kRate44100;
+    if (info.rate_mask & kRate48kMask) rates |= kRate48k;
+    if (info.rate_mask & kRate88200Mask) rates |= kRate88200;
+    if (info.rate_mask & kRate96kMask) rates |= kRate96k;
+    return rates ? rates : kRate48k;
+}
+
 bool set_peer_capability(void* object, const uint8_t* peer) {
     if (!supports_profile(peer)) return false;
-    set_audio(object, kLocal, kRate48k | kRate96k);
-    set_audio(object, kSelectable, kRate48k | kRate96k);
+    uint32_t rates = stack_rates_from_peer(peer);
+    set_audio(object, kLocal, rates);
+    set_audio(object, kSelectable, rates);
     set_info(field(object, kPeerCapability), peer, kInfoSize);
     return true;
 }
@@ -70,18 +90,23 @@ uint8_t select_codec(void* object, const uint8_t* peer, bool is_capability,
     // 系统下拉与 L2HC 码流就会一起重协商，无需手动重连。
     //
     // and the L2HC stream renegotiate together, with no manual reconnect.
-    const bool prefer96 = prefer_96k_for(object);
-    // a=栈写入 kUser+8 的请求（0=无、2=48k、8=96k、10=48|96 掩码），b=最终选择。
-    port::info("l2hc_rate_select", static_cast<int>(get_u32(object, kUser + 8)), prefer96);
-    if (!make_config(peer, config, prefer96)) return is_capability ? kUnsupported : kBadCodec;
+    const uint32_t want_hz = requested_rate_for(object);
+    // a=栈写入 kUser+8 的请求（SAMPLE_RATE 位：1=44.1k/2=48k/4=88.2k/8=96k），
+    // b=最终采用的 Hz。192k(0x10) 等不支持值在 requested_rate_for 里被过滤为 0。
+    port::info("l2hc_rate_select", static_cast<int>(get_u32(object, kUser + 8)),
+               static_cast<int>(want_hz));
+    if (!make_config_for_rate(peer, config, want_hz))
+        return is_capability ? kUnsupported : kBadCodec;
 
     Info chosen;
     if (!parse(config, &chosen)) return kUnsupported;
     // 音频字段的 rates 用栈的编码；CIE 里带的是华为单热掩码。
     // 把选中的 CIE rate 翻译成字段值。
     uint32_t rates = 0;
+    if (chosen.rate_mask & kRate44100Mask) rates |= kRate44100;
     if (chosen.rate_mask & kRate48kMask) rates |= kRate48k;
-    if (chosen.rate_mask & (kRate96kMask | kRate96kLegacyMask)) rates |= kRate96k;
+    if (chosen.rate_mask & kRate88200Mask) rates |= kRate88200;
+    if (chosen.rate_mask & kRate96kMask) rates |= kRate96k;
     if (!rates) rates = kRate48k;
 
     // 交给栈的 A2DP vendor codec 信息需要 AVDTP service-capability  framing：
@@ -105,17 +130,22 @@ void set_rate_preference(bool enabled) {
     __atomic_store_n(&prefer_96k, enabled, __ATOMIC_RELAXED);
 }
 
-bool prefer_96k_for(const void* object) {
-    bool want = __atomic_load_n(&prefer_96k, __ATOMIC_RELAXED);
+uint32_t requested_rate_for(const void* object) {
+    // 无显式请求时回落到持久化偏好（旧的 prefer_96k 开关）。
+    uint32_t want_hz = __atomic_load_n(&prefer_96k, __ATOMIC_RELAXED) ? 96000 : 0;
     uint32_t requested = 0;
     if (object) {
         requested = get_u32(object, kUser + 8);
         // 记录本次协商栈实际写入的显式请求，供 Java 判定是否为用户下拉选择。
         __atomic_store_n(&last_rate_request, requested, __ATOMIC_RELAXED);
-        if (requested == kRate96k) want = true;
-        else if (requested == kRate48k) want = false;
+        // kUser+8 是 AOSP SAMPLE_RATE 位；只认编码器支持的 4 档，
+        // 192k(0x10)/32k(0x20)/掩码(0x0A) 等一律当无请求处理。
+        if (requested == kRate44100) want_hz = 44100;
+        else if (requested == kRate48k) want_hz = 48000;
+        else if (requested == kRate88200) want_hz = 88200;
+        else if (requested == kRate96k) want_hz = 96000;
     }
-    return want;
+    return want_hz;
 }
 
 }  // namespace l2hc
