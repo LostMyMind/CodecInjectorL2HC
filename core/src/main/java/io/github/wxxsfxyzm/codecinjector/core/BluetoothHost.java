@@ -35,14 +35,17 @@ public final class BluetoothHost {
     public final Context context;
     public final Handler handler;
     public final ClassLoader classLoader;
+    private final List<CodecInfo> codecs;
     private final List<ConnectionListener> connectionListeners = new CopyOnWriteArrayList<>();
     private final List<CodecListener> codecListeners = new CopyOnWriteArrayList<>();
 
-    BluetoothHost(XposedInterface xposed, Context context, Handler handler, ClassLoader classLoader) {
+    BluetoothHost(XposedInterface xposed, Context context, Handler handler, ClassLoader classLoader,
+            List<CodecInfo> codecs) {
         this.xposed = xposed;
         this.context = context;
         this.handler = handler;
         this.classLoader = classLoader;
+        this.codecs = codecs;
         installCallbacks();
     }
 
@@ -52,6 +55,16 @@ public final class BluetoothHost {
 
     public void addCodecListener(CodecListener listener) {
         codecListeners.add(listener);
+    }
+
+    /** Is the current config one of the module's vendor codecs (runtime identity, no whitelist). */
+    private boolean isOurs(BluetoothCodecStatus status) {
+        if (status == null) return false;
+        BluetoothCodecConfig current = status.getCodecConfig();
+        for (CodecInfo codec : codecs) {
+            if (codec.matches(current)) return true;
+        }
+        return false;
     }
 
     public Object a2dpService() throws ReflectiveOperationException {
@@ -158,9 +171,21 @@ public final class BluetoothHost {
                     });
             xposed.hook(codec).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                     .intercept(chain -> {
-                        Object result = chain.proceed();
                         BluetoothDevice device = (BluetoothDevice) chain.getArg(0);
                         BluetoothCodecStatus status = (BluetoothCodecStatus) chain.getArg(1);
+                        boolean sameFeeding = chain.getArg(2) instanceof Boolean
+                                && (Boolean) chain.getArg(2);
+                        // Grab 1 hook A: mark an actual switch to one of our codecs before proceed(),
+                        // so the same-device active-device report inside codecConfigUpdated is
+                        // rewritten to the connect path. Cleared in finally on the same thread.
+                        boolean mark = A2dpRouteFix.ROUTE_FIX_STACK_SIDE && isOurs(status) && !sameFeeding;
+                        if (mark) A2dpRouteFix.markL2hcSwitch();
+                        Object result;
+                        try {
+                            result = chain.proceed();
+                        } finally {
+                            if (mark) A2dpRouteFix.clearL2hcSwitch();
+                        }
                         if (device != null && status != null) {
                             for (CodecListener listener : codecListeners) {
                                 listener.onCodecConfig(device, status);
@@ -168,6 +193,8 @@ public final class BluetoothHost {
                         }
                         return result;
                     });
+            // Grab 1 hook B: rewrite the previousDevice argument on the marked thread.
+            A2dpRouteFix.install(xposed, classLoader);
             Log.w(TAG, "stage=a2dp_callbacks installed=1");
         } catch (ReflectiveOperationException error) {
             Log.e(TAG, "stage=a2dp_callbacks error=" + error.getClass().getSimpleName());

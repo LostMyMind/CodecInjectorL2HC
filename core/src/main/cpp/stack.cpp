@@ -90,12 +90,16 @@ void construct_base(void* object, const CodecPlugin& codec) {
 void destroy_base(void* object) { base_destroy(object); }
 void free_object(void* object, size_t size) { sized_delete(object, size); }
 
-// Audio HAL software session restart on a PCM rate change. When the stack reconfigures the active
-// stream it does not end the HAL session: setup_codec only sends the new PCM config as an update,
-// which this audio HAL drops for A2DP software sessions ("ReportAudioConfigChanged invalid
-// non-a2dpConfig type"), so the reopened output keeps the old rate (96 kHz PCM into a 48 kHz encoder
-// sounds an octave low, the reverse plays fast). A session started afresh carries the right config,
-// so after setup_codec the session is ended and started again when the rate changed.
+// Single-variable switch for the HAL software-session restart (grab: Q6 restore).
+// Re-enabled 2026-12-11 22:56 after the framework route fix exposed the datapath as the
+// last blocker (see docs/q6-restore-plan.md). Flip to false to fully disable.
+constexpr bool kSessionRestartOn = true;
+
+// Audio HAL software session restart on a PCM rate change / codec switch. When the stack
+// reconfigures the active stream MIUI prints "Ignore calling startSession()" and only
+// ends the old offload session; the new A2DP_SOFTWARE_ENCODING_DATAPATH session is never
+// started, so no PCM reaches our encoder. Re-starting the session after setup_codec
+// restores it. AIDL transport symbols are preferred (confirmed on this device).
 using SessionCall = void (*)();
 using SetupCodec = bool (*)(const void*);
 void* setup_codec_backup;
@@ -124,19 +128,23 @@ bool observe_setup_codec(const void* config) {
     encoder_rate_pending = false;
     // 当一个已注册（软件）codec 变成当前配置时，重建 HAL 会话。有两种情况：
     //   (1) PCM 速率变了（旧场景：96k <-> 48k 进入固定速率编码器）；
-    //   (2) codec 身份在相同速率下变了 —— 例如 AAC 48k/16 -> L2HC
-    //       48k/24。栈的 btif 重配路径会打印「Ignore calling
-    //       startSession(), just update codec to audio HAL」，于是 HAL 保留
-    //       旧的 offload 流，其解析器拒绝新的 vendor 配置。
-    //       一个全新的软件会话才能让 SSC 在新连接上干净启动；
-    //       这里强制同样的 end/start 就补上了这个缺口。
-    //
-    // 用 `new_registered_codec` 把关（只有我们的 codec 才会让 encoder init
-    // 先于 setup_codec），这样绝不会碰 AAC/LDAC 的会话。
-    if (session_started && configured_rate &&
-        (new_registered_codec || session_rate != configured_rate)) {
+    //   (2) codec 身份在相同速率下变了 —— 例如 AAC -> L2HC。栈的 btif 重配路径
+    //       打印「Ignore calling startSession()」，HAL 只 end 掉旧的 offload
+    //       session，新的 software session 从未 start → 无声。这里补 end/start。
+    // 用 `new_registered_codec` 把关（只有我们的 codec 才会让 encoder init 先于
+    // setup_codec），这样绝不会碰 AAC/LDAC 的会话。
+    // 诊断打点：把 4 个变量编码进 a/b，坐实重建条件卡在哪一条。
+    // a = session_started*1000 + configured_rate; b = new_registered_codec*10 + session_rate/1000
+    info("session_probe",
+         (session_started ? 1000 : 0) + static_cast<int>(configured_rate),
+         (new_registered_codec ? 10 : 0) + static_cast<int>(session_rate / 1000));
+    // 坏路径首次连 AAC 走 hardware offload，栈侧不经过 start_session hook →
+    // session_started 可能为 false。此时仍需在切到我方 codec 时重建 software session。
+    // 用 new_registered_codec 把关（只有我们的 codec 才让 encoder init 先于 setup_codec），
+    // 不碰 AAC/LDAC。session_started 只决定是否先 end，不再作为触发前置。
+    if (kSessionRestartOn && configured_rate && new_registered_codec) {
         info("session_restart", static_cast<int>(session_rate), static_cast<int>(configured_rate));
-        observe_end_session();
+        if (session_started) observe_end_session();
         observe_start_session();
     }
     return result;
@@ -288,19 +296,16 @@ bool target_process() {
     return count > 0 && strcmp(cmdline, "com.android.bluetooth") == 0;
 }
 
-// Optional: without these symbols the codecs still work, only a rate change needs a reconnect.
+// Resolve the session trio: AIDL transport first (this device runs bluetooth-a2dp-aidl),
+// fall back to the generic a2dp layer for older transports. Same signatures.
 void install_session_restart(uintptr_t base) {
+    if (!kSessionRestartOn) {
+        info("session_restart_disabled", 0, 0);
+        return;
+    }
     void* setup_target = nullptr;
     void* start_target = nullptr;
     void* end_target = nullptr;
-    // 现代小米/QTI ROM 跑 AIDL A2DP 音频传输，其会话位于
-    // bluetooth::audio::aidl::a2dp —— *不是*通用的
-    // bluetooth::audio::a2dp 层。只 hook 通用三件套会让重启 hook
-    // 装上却永不触发（现场日志没有 `session_restart`），而重配的
-    // 「Ignore calling startSession」路径会把 A2DP 端口拆掉。
-    // 优先用 AIDL 三件套，回退到通用三件套，让旧传输仍能工作。
-    // 两者签名相同
-    // （setup_codec(const ahal_codec_configuration&)、start/end_session()）。
     struct Trio {
         const char* setup;
         const char* start;

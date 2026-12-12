@@ -49,6 +49,11 @@ public:
     // 避免「negotiated」标志在一次重连后依然残留。
     Link* link(const uint8_t bd[6], bool create, uint32_t now_ms);
 
+    // 物理断连后只清握手状态，保留 bd/used/last_ms。
+    // 否则摘戴间隔 < kIdleMs 时，断连前后的 Echo 帧会共用同一套
+    // seen/sent_sdp/negotiated，重连时主动 Echo1 被旧状态挡住。
+    void reset_handshake(const uint8_t bd[6]);
+
     // 是否有任意链路完成了 audio-SDP 交换（codec 选择路径需要的宽松形式；
     // 那一刻它还没有地址）。
     bool negotiated_recent() const;

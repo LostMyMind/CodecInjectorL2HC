@@ -45,6 +45,36 @@ Link* State::link(const uint8_t* bd, bool create, uint32_t now_ms) {
     return l;
 }
 
+void State::reset_handshake(const uint8_t* bd) {
+    if (!bd) return;
+    Link* lk = nullptr;
+    for (size_t i = 0; i < kMaxLinks; ++i) {
+        if (links_[i].used && bd_eq(links_[i].bd, bd)) {
+            lk = &links_[i];
+            break;
+        }
+    }
+    if (!lk) return;
+    // 保留槽位、bd、last_ms：这不是会话过期，而是同一副耳机的物理重连。
+    // 不能调用 link(bd,false,0)，那会被 kIdleMs 判成过期并清掉整个槽位。
+    lk->seen = false;
+    lk->sent_sdp = false;
+    lk->got_sdp = false;
+    lk->negotiated = false;
+    memset(&lk->peer, 0, sizeof(lk->peer));
+    memset(lk->sids, 0, sizeof(lk->sids));
+    lk->sid_n = 0;
+    lk->cap_asks = 0;
+    lk->cap_acked = false;
+    lk->sent_desc = false;
+    lk->sent_caps = false;
+    memset(lk->caps, 0, sizeof(lk->caps));
+    lk->has_caps = false;
+    lk->req = 0;
+    lk->rsp = 0;
+    if (recent_neg_ == lk) recent_neg_ = nullptr;
+}
+
 bool State::negotiated_recent() const {
     return recent_neg_ && recent_neg_->used && recent_neg_->negotiated;
 }

@@ -28,6 +28,11 @@ keystore.properties
 # 现场抓包与日志快照（体积大，且每台设备都不一样）
 /work/
 
+# Local scratch, build caches and agent notes (never version-controlled)
+/.cache/
+/.gradle-home/
+/.workbuddy/
+
 # Editor / OS noise
 *.log
 *.tmp

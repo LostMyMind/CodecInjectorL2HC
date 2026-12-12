@@ -26,9 +26,6 @@ bool install(const port::StackApi& stack);
 void set_enabled(bool enabled);
 bool is_enabled();
 
-// 是否有任意对方完成过 Echo1 audio-SDP 交换。
-bool negotiated_recent();
-
 }  // namespace echo
 }  // namespace l2hc
 

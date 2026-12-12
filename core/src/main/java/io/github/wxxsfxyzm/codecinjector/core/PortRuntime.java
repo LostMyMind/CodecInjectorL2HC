@@ -21,6 +21,10 @@ import java.util.List;
 public final class PortRuntime {
     public static final String BLUETOOTH = "com.android.bluetooth";
     public static final String SETTINGS = "com.android.settings";
+    // This LSPosed fork labels the framework scope "system" (not "system_server") in scope.list;
+    // PackageReadyParam.getPackageName() therefore varies ("system" / "system_server" / "android").
+    // onModuleLoaded's getProcessName() is the stable "system_server"; reuse it as a fallback.
+    private static final String SYSTEM_SERVER = "system_server";
     // Debug controls (adb, needs android.permission.DUMP):
     //   am broadcast -p com.android.bluetooth -a <prefix>.SELECT_CODEC --ei index 18
     //   am broadcast -p com.android.bluetooth -a <prefix>.SPATIAL_ON | SPATIAL_OFF
@@ -36,6 +40,7 @@ public final class PortRuntime {
     private final List<CodecInfo> codecs = new ArrayList<>();
     private boolean bluetooth;
     private boolean bluetoothLoaded;
+    private boolean systemServerProcess;
 
     public PortRuntime(XposedModule module, String nativeLibrary, List<CodecFeature> features) {
         this.module = module;
@@ -47,15 +52,34 @@ public final class PortRuntime {
     public void onModuleLoaded(XposedModuleInterface.ModuleLoadedParam param) {
         String process = param.getProcessName();
         bluetooth = BLUETOOTH.equals(process);
+        systemServerProcess = SYSTEM_SERVER.equals(process);
         if (bluetooth || SETTINGS.equals(process)) CodecTypes.installCreateFromType(module, codecs);
         if (bluetooth) CodecTypes.installStatusEncoderFormat(module, codecs);
         if (process == null) return;
         for (CodecFeature feature : features) feature.onProcess(module, process);
     }
 
+    /**
+     * libxposed routes system_server through this dedicated callback; onPackageReady's
+     * isFirstPackage() is NEVER true there (confirmed in libxposed api-102 javadoc), so all
+     * framework-side hooks must be installed here. This was the reason the system_server
+     * hooks (grab 2 and the phase-1 probe) never installed despite correct scope.
+     */
+    public void onSystemServerStarting(XposedModuleInterface.SystemServerStartingParam param) {
+        Log.w(TAG, "stage=routefix event=system_server_starting");
+        AudioBrokerRouteFix.install(module, param.getClassLoader());
+        OutputRebuildProbe.install(module, param.getClassLoader());
+    }
+
     public void onPackageReady(XposedModuleInterface.PackageReadyParam param) {
         if (!param.isFirstPackage()) return;
         String name = param.getPackageName();
+        if (systemServerProcess || SYSTEM_SERVER.equals(name) || "system".equals(name)) {
+            // No-op: system_server hooks are installed in onSystemServerStarting(). Kept as a
+            // defensive log in case a fork still routes the framework through onPackageReady.
+            Log.w(TAG, "stage=routefix event=system_server_pkg_fallback name=" + name);
+            return;
+        }
         if (SETTINGS.equals(name)) {
             SettingsCodecBridge.install(module, param.getClassLoader(), codecs);
             for (CodecFeature feature : features) feature.onSettings(module, param.getClassLoader());
@@ -83,7 +107,7 @@ public final class PortRuntime {
                     else Log.e(TAG, "stage=control context_unavailable");
                     return;
                 }
-                BluetoothHost host = new BluetoothHost(module, context, handler, loader);
+                BluetoothHost host = new BluetoothHost(module, context, handler, loader, codecs);
                 registerDebugControls(host);
                 java.util.Set<String> poseSources = new java.util.HashSet<>();
                 for (CodecFeature feature : features) {

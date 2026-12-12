@@ -38,6 +38,10 @@ constexpr char kSymConnCb[] = "_Z17bta_av_conn_cbackhRK10RawAddresshP10tAVDT_CTR
 std::atomic<bool> g_enabled{true};
 std::atomic<bool> g_installed{false};
 
+// 配对期握手包（SDP 0xFE35 注入 + msgid 1/35/17/44/45）恒发送：
+// 这是 HIECHO 握手本体，不是可关实验。2026-12-11 22:30 移除 kPairingFramesOn
+// 开关，所有发送点改为无条件执行（详见 docs/route-fix-teardown-and-build.md §1.4）。
+
 EchoDataCb original_data_cb = nullptr;
 SendPeerReq send_peer_req = nullptr;
 EchoResponse echo_response = nullptr;
@@ -84,6 +88,13 @@ constexpr uint8_t kDescMode = 1;
 // 一次在应答耳机的能力请求之后（老项目的做法）。两次都失败就不再问。
 //
 constexpr unsigned kMaxCapAsks = 2;
+
+// bta_av_conn_cback 的 event 是 AVDTP 控制事件。ROM 0x6622c0 的分支与
+// AOSP avdt_api.h 一致：0x10=AVDT_CONNECT_IND_EVT，0x11=AVDT_DISCONNECT_IND_EVT。
+// 文档早期把 0x16 误写成断连；真机日志里 proactive a=9 是 CLOSE_CFM，
+// 发生在关蓝牙时，不是建链。
+constexpr uint8_t kAvdtConnectEvt = 0x10;
+constexpr uint8_t kAvdtDisconnectEvt = 0x11;
 
 bool send_request(const uint8_t* bd, const uint8_t* frame, int len) {
     if (!send_peer_req || !find_lcb_by_bd || !bd || len <= 0) return false;
@@ -366,28 +377,51 @@ void hook_data_cb(const void* addr, uint16_t len, uint8_t* data, uint16_t id) {
 void hook_conn_cb(uint8_t handle, const void* addr, uint8_t event, void* ctrl,
                   uint8_t scb_index) {
     if (g_enabled.load(std::memory_order_relaxed) && addr) {
-        // 兜底：后台重试线程可能已经放弃（SDP 服务起来得太晚）。
-        // AVDTP 建链时再试一次 —— 至少比第一帧 Hiecho 早。
-        sdp_forge_trigger();
         const uint8_t* bd = static_cast<const uint8_t*>(addr);
-        Link* lk = state.link(bd, true, now_ms());
-        if (lk && !lk->seen && !lk->sent_sdp && !lk->negotiated) {
-            int qlen = build_echo1_request(s_proactive, sizeof(s_proactive),
-                                           kDefaultEcho1);
-            if (qlen > 0) {
-                if (send_request(bd, s_proactive, qlen)) {
-                    lk->sent_sdp = true;
-                    port::info("echo_proactive", event, qlen);
+
+        // G1：物理断连时清掉该地址的握手状态。摘耳机→重戴通常只有几秒，
+        // 小于 kIdleMs=30s；不清的话 seen/sent_sdp/negotiated 会残留，
+        // 重连的 conn_cb 会被旧状态挡住，主动 Echo1 发不出去。
+        if (event == kAvdtDisconnectEvt) {
+            state.reset_handshake(bd);
+            port::info("echo_reset_on_disconnect", scb_index, event);
+        } else {
+            // G1b：0x10 建链事件也要重置一次。14:42 失败样本证明：
+            // 断连重置后、物理重连前，耳机还会发残留 Echo 帧，把 negotiated
+            // 重新置 true；若只在断连时清，0x10 建链时主动 Echo1 仍被挡住。
+            // 这里是新 AVDTP 会话的起点，必须重新建立本会话的握手状态。
+            if (event == kAvdtConnectEvt) {
+                state.reset_handshake(bd);
+                port::info("echo_reset_on_connect", scb_index, event);
+            }
+
+            // 兜底：后台重试线程可能已经放弃（SDP 服务起来得太晚）。
+            // AVDTP 建链时再试一次 —— 至少比第一帧 Hiecho 早。
+            sdp_forge_trigger();
+            Link* lk = state.link(bd, true, now_ms());
+
+            // 只在新 AVDTP 连接事件发主动 Echo1。旧代码对所有 event 都试，
+            // 真机日志里的 proactive a=9（CLOSE_CFM）就是关蓝牙时误发。
+            // sent_sdp/negotiated 是幂等闸门；seen 不能挡主动握手，
+            // 因为物理重连时耳机先开口会先置 seen。
+            if (event == kAvdtConnectEvt && lk && !lk->sent_sdp && !lk->negotiated) {
+                int qlen = build_echo1_request(s_proactive, sizeof(s_proactive),
+                                               kDefaultEcho1);
+                if (qlen > 0) {
+                    if (send_request(bd, s_proactive, qlen)) {
+                        lk->sent_sdp = true;
+                        port::info("echo_proactive", event, qlen);
+                    }
                 }
             }
-        }
                         // 华为手机在 ACL_CONNECTED 广播里就发这条能力请求，
                         // 比耳机先开口。这一步不能省：msgid 35 只在
                         // 「我们的问题被应答」之后才发得出去。
                         // 用 s_proactive 而不是 s_out：这个回调跑在 AVDTP 线程上，
                         // 与 L2CAP 回声回调不是同一个线程，不能共用暂存区。
-        if (lk && !lk->cap_acked && lk->cap_asks < kMaxCapAsks)
-            cap_send(lk, s_proactive, sizeof(s_proactive));
+            if (lk && !lk->cap_acked && lk->cap_asks < kMaxCapAsks)
+                cap_send(lk, s_proactive, sizeof(s_proactive));
+        }
     }
     if (original_conn_cb)
         original_conn_cb(handle, addr, event, ctrl, scb_index);
@@ -409,10 +443,11 @@ bool install(const port::StackApi& stack) {
         {kSymFindLcb, &find_lcb},
         {kSymConnCb, &conn_cb},
     };
-        // conn_cback 是可选的：若这个栈版本隐藏了它，主动 Echo1 就不可用，
-        // 但原被动路径仍然工作。
-    size_t found = port::resolve_symbols(stack.image, stack.base, queries, 5);
-    port::info("echo_symbols", static_cast<int>(found), 5);
+    constexpr size_t kQueryCount = sizeof(queries) / sizeof(queries[0]);
+        // conn_cback 是可选的：栈版本隐藏时主动 Echo1 降级，
+        // 但被动握手与其余路径仍然工作。
+    size_t found = port::resolve_symbols(stack.image, stack.base, queries, kQueryCount);
+    port::info("echo_symbols", static_cast<int>(found), static_cast<int>(kQueryCount));
         // 四个核心符号必须解析成功；缺一个就无法维持被动握手。
         //
     if (data_cb && send_req && response && find_lcb) {
@@ -461,8 +496,6 @@ void set_enabled(bool enabled) {
 }
 
 bool is_enabled() { return g_enabled.load(std::memory_order_relaxed); }
-
-bool negotiated_recent() { return state.negotiated_recent(); }
 
 }  // namespace echo
 }  // namespace l2hc
