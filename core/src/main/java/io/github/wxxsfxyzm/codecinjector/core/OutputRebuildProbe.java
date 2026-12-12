@@ -6,6 +6,8 @@ import io.github.libxposed.api.XposedInterface;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import org.luckypray.dexkit.DexKitBridge;
+import org.luckypray.dexkit.query.matchers.MethodMatcher;
 
 /**
  * Direction A2 (see docs/direction-a2-full-cycle-plan.md): rebuild the A2DP output for L2HC
@@ -22,6 +24,11 @@ import java.lang.reflect.Method;
  * whitelist. Runs on the BrokerHandler thread (getCodecWithFallback's thread). Re-entrancy
  * guarded. Never touches the physical link. Compile-time switches:
  * {@link #OUTPUT_REBUILD_PROBE} (logs), {@link #FORCE_FULL_CYCLE} (the A2 fix).
+ *
+ * <p>All four target methods (the three services.jar members plus the framework.jar APM gate)
+ * are resolved by DexKit feature match first (declaring class + parameter types, with return
+ * type where available; no method-name dependency), with the original exact-signature
+ * reflection as fallback. See {@link SystemServerDexKit}.
  */
 public final class OutputRebuildProbe {
     private static final String TAG = "CodecInjector";
@@ -49,6 +56,8 @@ public final class OutputRebuildProbe {
     private static Field sInventoryField;      // AudioDeviceBroker.mDeviceInventory
     private static Method sMakeUnavailable;    // AudioDeviceInventory.makeA2dpDeviceUnavailableNow
     private static Method sMakeAvailable;      // AudioDeviceInventory.makeA2dpDeviceAvailable
+    private static Method sGetCodecWithFallback; // BtHelper.getCodecWithFallback (A2 trigger)
+    private static Method sSetDeviceConnectionState; // AudioSystem.setDeviceConnectionState (A2 gate)
     private static Constructor<?> sBtInfoCtor; // BtDeviceInfo(device, profile, state, musicDevice, audioSystemDevice)
 
     private OutputRebuildProbe() {}
@@ -56,50 +65,135 @@ public final class OutputRebuildProbe {
     static void install(XposedInterface xposed, ClassLoader loader) {
         if (!OUTPUT_REBUILD_PROBE && !FORCE_FULL_CYCLE) return;
         resolveInventoryReflection(loader);
-        probeCodecFallback(xposed, loader);
+        probeCodecFallback(xposed);
         probeSetDeviceConnectionState(xposed, loader);
         Log.w(TAG, "stage=outprobe event=probe_installed fullcycle=" + FORCE_FULL_CYCLE
-                + " inv=" + (sMakeAvailable != null));
+                + " inv=" + (sMakeAvailable != null)
+                + " trigger=" + (sGetCodecWithFallback != null)
+                + " apm=" + (sSetDeviceConnectionState != null));
     }
 
-    /** Resolve the private inventory state-machine members once, reflectively. */
+    /**
+     * Resolve the private inventory state-machine members once.
+     *
+     * <p>DexKit runs first, with no method-name dependency: a ROM that renames these private
+     * methods while keeping their source behaviour still gets the A2 fix. Exact signatures are
+     * kept as fallback for a DexKit load/scan failure or an ambiguous feature match.
+     */
     private static void resolveInventoryReflection(ClassLoader loader) {
+        Class<?> btHelper;
+        Class<?> broker;
+        Class<?> inventory;
+        Class<?> btInfo;
         try {
-            Class<?> btHelper = Class.forName(BT_HELPER, false, loader);
+            btHelper = Class.forName(BT_HELPER, false, loader);
             sBrokerField = btHelper.getDeclaredField("mDeviceBroker");
             sBrokerField.setAccessible(true);
 
-            Class<?> broker = Class.forName(BROKER, false, loader);
+            broker = Class.forName(BROKER, false, loader);
             sInventoryField = broker.getDeclaredField("mDeviceInventory");
             sInventoryField.setAccessible(true);
 
-            Class<?> inventory = Class.forName(INVENTORY, false, loader);
-            sMakeUnavailable = inventory.getDeclaredMethod(
-                    "makeA2dpDeviceUnavailableNow", String.class, int.class, boolean.class);
-            sMakeUnavailable.setAccessible(true);
-            sMakeAvailable = inventory.getDeclaredMethod(
-                    "makeA2dpDeviceAvailable",
-                    Class.forName(BT_DEVICE_INFO, false, loader), int.class, String.class);
-            sMakeAvailable.setAccessible(true);
-
-            Class<?> btInfo = Class.forName(BT_DEVICE_INFO, false, loader);
+            inventory = Class.forName(INVENTORY, false, loader);
+            btInfo = Class.forName(BT_DEVICE_INFO, false, loader);
             sBtInfoCtor = btInfo.getDeclaredConstructor(
                     BluetoothDevice.class, int.class, int.class, int.class, int.class);
             sBtInfoCtor.setAccessible(true);
-            Log.w(TAG, "stage=outfix event=inventory_reflection_ok");
         } catch (Throwable error) {
-            Log.e(TAG, "stage=outfix event=inventory_reflection_error error="
+            Log.e(TAG, "stage=outfix event=inventory_bootstrap_error error="
                     + error.getClass().getSimpleName() + " msg=" + error.getMessage());
+            return;
+        }
+
+        boolean dexHit = false;
+        DexKitBridge bridge = SystemServerDexKit.openServices();
+        if (bridge != null) {
+            try {
+                sMakeUnavailable = SystemServerDexKit.findSingle(bridge,
+                        MethodMatcher.create()
+                                .declaredClass(INVENTORY)
+                                .returnType("void")
+                                .paramTypes("java.lang.String", "int", "boolean"),
+                        loader, "inventory_unavailable");
+                sMakeAvailable = SystemServerDexKit.findSingle(bridge,
+                        MethodMatcher.create()
+                                .declaredClass(INVENTORY)
+                                .returnType("void")
+                                .paramTypes(BT_DEVICE_INFO, "int", "java.lang.String"),
+                        loader, "inventory_available");
+                sGetCodecWithFallback = SystemServerDexKit.findSingle(bridge,
+                        MethodMatcher.create()
+                                .declaredClass(BT_HELPER)
+                                .returnType("android.util.Pair")
+                                .paramTypes("android.bluetooth.BluetoothDevice",
+                                        "int", "boolean", "java.lang.String"),
+                        loader, "codec_fallback");
+                dexHit = sMakeUnavailable != null || sMakeAvailable != null
+                        || sGetCodecWithFallback != null;
+            } catch (Throwable error) {
+                Log.e(TAG, "stage=outfix event=dex_lookup_error error="
+                        + error.getClass().getSimpleName() + " msg=" + error.getMessage());
+            } finally {
+                try {
+                    bridge.close();
+                } catch (Throwable ignored) {
+                    // best effort; the bridge is process-local and short-lived
+                }
+            }
+        }
+
+        if (sMakeUnavailable == null) {
+            try {
+                sMakeUnavailable = inventory.getDeclaredMethod(
+                        "makeA2dpDeviceUnavailableNow", String.class, int.class, boolean.class);
+                sMakeUnavailable.setAccessible(true);
+            } catch (Throwable error) {
+                Log.e(TAG, "stage=outfix event=exact_unavailable_failed error="
+                        + error.getClass().getSimpleName());
+            }
+        }
+        if (sMakeAvailable == null) {
+            try {
+                sMakeAvailable = inventory.getDeclaredMethod(
+                        "makeA2dpDeviceAvailable", btInfo, int.class, String.class);
+                sMakeAvailable.setAccessible(true);
+            } catch (Throwable error) {
+                Log.e(TAG, "stage=outfix event=exact_available_failed error="
+                        + error.getClass().getSimpleName());
+            }
+        }
+        if (sGetCodecWithFallback == null) {
+            try {
+                sGetCodecWithFallback = btHelper.getDeclaredMethod(
+                        "getCodecWithFallback", BluetoothDevice.class, int.class,
+                        boolean.class, String.class);
+                sGetCodecWithFallback.setAccessible(true);
+            } catch (Throwable error) {
+                Log.e(TAG, "stage=outfix event=exact_fallback_failed error="
+                        + error.getClass().getSimpleName());
+            }
+        }
+
+        if (sMakeUnavailable != null && sMakeAvailable != null
+                && sGetCodecWithFallback != null && sBtInfoCtor != null) {
+            Log.w(TAG, "stage=outfix event=inventory_reflection_ok dex=" + dexHit);
+        } else {
+            Log.e(TAG, "stage=outfix event=inventory_reflection_incomplete dex=" + dexHit
+                    + " unavail=" + (sMakeUnavailable != null)
+                    + " avail=" + (sMakeAvailable != null)
+                    + " fallback=" + (sGetCodecWithFallback != null)
+                    + " ctor=" + (sBtInfoCtor != null));
         }
     }
 
     /** Log the codec BtHelper resolves for A2DP; on AAC->L2HC run the A2 full cycle. */
-    private static void probeCodecFallback(XposedInterface xposed, ClassLoader loader) {
+    private static void probeCodecFallback(XposedInterface xposed) {
+        Method method = sGetCodecWithFallback;
+        if (method == null) {
+            Log.e(TAG, "stage=outprobe event=codec_fallback_no_method");
+            return;
+        }
         try {
-            Class<?> btHelper = Class.forName(BT_HELPER, false, loader);
-            Method method = btHelper.getDeclaredMethod(
-                    "getCodecWithFallback", BluetoothDevice.class, int.class,
-                    boolean.class, String.class);
             xposed.hook(method).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                     .intercept(chain -> {
                         Object result = chain.proceed();
@@ -134,11 +228,45 @@ public final class OutputRebuildProbe {
 
     /** Log setDeviceConnectionState; cache the most recent A2DP AVAILABLE and its codec. */
     private static void probeSetDeviceConnectionState(XposedInterface xposed, ClassLoader loader) {
+        DexKitBridge framework = SystemServerDexKit.openFramework();
+        if (framework != null) {
+            try {
+                // No method name: survive a framework rename as long as the signature is stable.
+                sSetDeviceConnectionState = SystemServerDexKit.findSingle(framework,
+                        MethodMatcher.create()
+                                .declaredClass(AUDIO_SYSTEM)
+                                .paramTypes("android.media.AudioDeviceAttributes",
+                                        "int", "int", "boolean"),
+                        loader, "apm_set_state");
+            } catch (Throwable error) {
+                Log.e(TAG, "stage=outprobe event=apm_dex_lookup_error error="
+                        + error.getClass().getSimpleName());
+            } finally {
+                try {
+                    framework.close();
+                } catch (Throwable ignored) {
+                    // best effort
+                }
+            }
+        }
+        if (sSetDeviceConnectionState == null) {
+            try {
+                Class<?> audioSystem = Class.forName(AUDIO_SYSTEM, false, loader);
+                Class<?> ada = Class.forName("android.media.AudioDeviceAttributes", false, loader);
+                sSetDeviceConnectionState = audioSystem.getDeclaredMethod(
+                        "setDeviceConnectionState", ada, int.class, int.class, boolean.class);
+                sSetDeviceConnectionState.setAccessible(true);
+            } catch (Throwable error) {
+                Log.e(TAG, "stage=outprobe event=apm_exact_failed error="
+                        + error.getClass().getSimpleName());
+            }
+        }
+        Method method = sSetDeviceConnectionState;
+        if (method == null) {
+            Log.e(TAG, "stage=outprobe event=set_apm_state_no_method");
+            return;
+        }
         try {
-            Class<?> audioSystem = Class.forName(AUDIO_SYSTEM, false, loader);
-            Class<?> ada = Class.forName("android.media.AudioDeviceAttributes", false, loader);
-            Method method = audioSystem.getDeclaredMethod(
-                    "setDeviceConnectionState", ada, int.class, int.class, boolean.class);
             xposed.hook(method).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                     .intercept(chain -> {
                         Object result = chain.proceed();

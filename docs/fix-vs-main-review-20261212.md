@@ -17,6 +17,35 @@
 > `l2hc_frame_bytes` 持续、用户耳朵正常。`framework=` 日志字段已消失。做法 A 无回归。
 > 快照：`.cache/post_fwremoval_boot.log` / `.cache/post_fwremoval_test.log`。
 >
+> **14:36–14:38 DexKit 加固（跨小版本抗改名）**：`core/build.gradle` 加 `org.luckypray:dexkit:2.3.0`，
+> 新增 `SystemServerDexKit.java` 统一 `System.loadLibrary("dexkit")` 与 `services.jar`/`framework.jar` 扫描；
+> 删除临时 `SystemServerDexProbe.java`（避免重复扫描），`PortRuntime.onSystemServerStarting()` 不再安装探针。
+> `OutputRebuildProbe` 的四个 A2 目标全部改为 DexKit 特征定位优先：
+> **declaring class + parameter types**（有 return type 时也加）匹配，不使用方法名，覆盖
+> `makeA2dpDeviceUnavailableNow`、`makeA2dpDeviceAvailable`、`getCodecWithFallback`（services.jar）和
+> `AudioSystem.setDeviceConnectionState`（framework.jar，A2 门控）；原 `getDeclaredMethod` 精确签名
+> 保留为 fallback，DexKit 加载失败或命中数 != 1 时自动回退。
+> 编译通过，APK 含 `lib/arm64-v8a/libdexkit.so`，装机备份
+> `.workbuddy/backups/ci_before_dexkit_hardening_20261212_1436.apk`。
+> 最终重启日志（14:38）：
+> ```
+> stage=dexkit event=so_loaded
+> stage=dexkit event=method_found target=inventory_unavailable name=makeA2dpDeviceUnavailableNow params=[java.lang.String, int, boolean]
+> stage=dexkit event=method_found target=inventory_available name=makeA2dpDeviceAvailable params=[com.android.server.audio.AudioDeviceBroker$BtDeviceInfo, int, java.lang.String]
+> stage=dexkit event=method_found target=codec_fallback name=getCodecWithFallback params=[android.bluetooth.BluetoothDevice, int, boolean, java.lang.String]
+> stage=dexkit event=method_found target=apm_set_state name=setDeviceConnectionState params=[android.media.AudioDeviceAttributes, int, int, boolean] ret=int
+> stage=outfix event=inventory_reflection_ok dex=true
+> stage=outprobe event=probe_installed fullcycle=true inv=true trigger=true apm=true
+> ```
+> 快照：`.cache/post_dexkit_hardening_boot.log` / `.cache/post_dexkit_full_boot.log`。
+>
+> **14:42 DexKit 加固上机验证（通过）**：断连重连 2 次，坏路径 `Ignore calling startSession()`
+> 2/2 命中；每次 A2 都完成 `unavailable(AAC)` → `set_apm_state(1, codec=0x7f000000)` →
+> `available_l2hc` 闭环（2/2），DexKit 错误/歧义 0 次。播放态网易云新轨 piid:111
+> `deviceIds:[79]`（非 `[3]`），`Active communication device: bt_a2dp`，`l2hc_frame_bytes=240B`
+> 持续，用户耳朵确认声音正常。断连瞬间旧轨 piid:103 短暂 `deviceIds:[3]` 后即 paused/stopped/released，
+> 不是活跃播放轨。快照：`.cache/post_dexkit_full_test.log` / `.cache/post_dexkit_full_dumpsys_audio.txt`。
+>
 > **13:48 上机验证（清理后）**：装机重启，断连重连 3 次，用户耳朵确认正常。
 > 每次坏路径指纹 `Ignore calling startSession` 均命中，A2 随即介入：
 > `outfix unavailable` → `[bluetooth] createAudioPatch` → `set_apm_state state=1 codec=0x7f000000`
