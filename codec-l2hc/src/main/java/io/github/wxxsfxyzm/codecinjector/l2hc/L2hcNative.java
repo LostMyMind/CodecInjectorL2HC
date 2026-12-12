@@ -30,4 +30,10 @@ final class L2hcNative {
      * 只有显式 2/8 才代表用户在开发者选项下拉里选过采样率。
      */
     static native int nativeLastRateRequest();
+
+    /** 协商出的码率阶梯（kbps，从高到低）；还没起流时返回空数组。 */
+    static native int[] nativeBitrateLadder();
+
+    /** 当前自适应实际码率（kbps），0 表示还没有起流。 */
+    static native int nativeActiveBitrateKbps();
 }

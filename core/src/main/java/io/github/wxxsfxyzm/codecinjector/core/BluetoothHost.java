@@ -99,6 +99,49 @@ public final class BluetoothHost {
     }
 
     /**
+     * 断开指定设备的 A2DP 连接。只在用户显式切采样率、且该设备是 L2HC 当前
+     * active device 时由调用方触发。方法名按 AOSP A2dpService 约定用反射查找；
+     * 找不到时抛异常，调用方会记日志，不会误伤其它设备。
+     */
+    public void disconnectA2dp(BluetoothDevice device) throws ReflectiveOperationException {
+        Object service = a2dpService();
+        Method method = service.getClass().getDeclaredMethod("disconnect", BluetoothDevice.class);
+        method.setAccessible(true);
+        method.invoke(service, device);
+    }
+
+    /** 回连指定设备的 A2DP 连接。 */
+    public void connectA2dp(BluetoothDevice device) throws ReflectiveOperationException {
+        Object service = a2dpService();
+        Method method = service.getClass().getDeclaredMethod("connect", BluetoothDevice.class);
+        method.setAccessible(true);
+        method.invoke(service, device);
+    }
+
+    /** 一次性诊断：列出 A2dpService 上 connect/disconnect 相关方法，便于确认 API。 */
+    public String describeA2dpMethods() {
+        try {
+            Object service = a2dpService();
+            StringBuilder sb = new StringBuilder(service.getClass().getName()).append(':');
+            for (Method m : service.getClass().getMethods()) {
+                String n = m.getName();
+                if (n.equalsIgnoreCase("connect") || n.equalsIgnoreCase("disconnect")) {
+                    sb.append(' ').append(n).append('(');
+                    Class<?>[] p = m.getParameterTypes();
+                    for (int i = 0; i < p.length; i++) {
+                        if (i > 0) sb.append(',');
+                        sb.append(p[i].getSimpleName());
+                    }
+                    sb.append(')');
+                }
+            }
+            return sb.toString();
+        } catch (Throwable error) {
+            return "describe_error=" + error;
+        }
+    }
+
+    /**
      * 以 selectable 里的配置为底稿，重建一份带指定采样率的 codec 偏好。
      *
      * 两处关键点：

@@ -22,4 +22,10 @@ void set_quality_mode(uint32_t mode);
 // 当前码率（bps），由 codec table 上报。
 int32_t current_bitrate_bps();
 
+// 协商出的码率阶梯快照（kbps，从高到低），供开发者选项显示真实档位值。
+// 返回写入的元素个数，最多写 capacity 个。
+size_t bitrate_ladder_snapshot(uint16_t* out, size_t capacity);
+// 当前自适应实际码率（kbps）。
+uint32_t active_bitrate_kbps();
+
 }  // namespace l2hc

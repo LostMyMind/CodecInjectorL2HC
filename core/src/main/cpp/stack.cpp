@@ -107,6 +107,7 @@ void* start_session_backup;
 void* end_session_backup;
 uint32_t encoder_rate;       // rate reported by the last codec encoder init
 bool encoder_rate_pending;   // that init precedes the next setup_codec
+uint32_t g_preferred_rate;   // developer-option sample-rate preference (48k/96k)
 uint32_t configured_rate;    // rate of the last setup_codec, 0 when not a registered codec
 uint32_t session_rate;       // rate the running HAL session was started with, 0 when unknown
 bool session_started;
@@ -387,7 +388,10 @@ bool route_codec_info(int32_t index, void* codec_id, uint8_t* caps, void* cfg,
         // 96 kHz 配 —— 而耳机的 L2HC 解码器跑的是 48 kHz 那一档，
         // 码流时间基对不上，症状就是「连上了、有握手、没声音」。
         uint8_t* c = static_cast<uint8_t*>(cfg);
-        const uint32_t rate = 0x02, bits = 0x02, channels = 0x02;
+        // 采样率跟随开发者选项（经 port::note_preferred_rate 写入），与
+        // codec info 的 rate 保持一致：0x02=48 kHz、0x08=96 kHz 是栈的枚举位。
+        const uint32_t rate = (g_preferred_rate >= 88200) ? 0x08 : 0x02;
+        const uint32_t bits = 0x02, channels = 0x02;
         memcpy(c + 8, &rate, sizeof(rate));
         memcpy(c + 12, &bits, sizeof(bits));
         memcpy(c + 16, &channels, sizeof(channels));
@@ -701,6 +705,14 @@ DolbyHalStage& spatial() { return stage; }
 void note_encoder_rate(uint32_t rate) {
     encoder_rate = rate;
     encoder_rate_pending = true;
+}
+
+void note_preferred_rate(uint32_t rate) {
+    g_preferred_rate = rate;
+}
+
+uint32_t preferred_rate() {
+    return g_preferred_rate;
 }
 
 }  // namespace port

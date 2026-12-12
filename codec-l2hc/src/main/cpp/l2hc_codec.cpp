@@ -89,7 +89,11 @@ bool packet_timestamp(const uint8_t*, const uint8_t* data, uint32_t* timestamp) 
 // 保证选中的 CIE 和线上 SET_CONFIGURATION 永远一致。
 //
 bool make_config_adapter(const void* codec, const uint8_t* peer, uint8_t* result) {
-    return make_config(peer, result, prefer_96k_for(codec));
+    const bool want96 = prefer_96k_for(codec);
+    // 把最终判据（显式 kUser+8 请求优先，否则持久化偏好）同步给 core 的
+    // codec_info 路由，让 cfg 报出的采样率与这里生成的 CIE 严格一致。
+    port::note_preferred_rate(want96 ? 96000 : 48000);
+    return make_config(peer, result, want96);
 }
 
 const port::CodecPlugin kPlugin{

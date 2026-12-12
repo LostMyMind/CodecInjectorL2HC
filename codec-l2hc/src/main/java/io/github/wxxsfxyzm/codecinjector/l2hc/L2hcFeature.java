@@ -68,6 +68,17 @@ public final class L2hcFeature implements CodecFeature {
     // 主动写 96k preference 触发重协商把它拉回来；节流避免顽固回落时反复重协商。
     private static final Map<String, Long> rateCorrectAt = new ConcurrentHashMap<>();
     private static final Map<String, Integer> rateCorrectTries = new ConcurrentHashMap<>();
+    // 运行时采样率切换重协商：记住每个设备上次协商到的 L2HC 采样率。
+    // 只有"已建立基线 + 采样率真的变了"才动作，冷连接第一次看到的不算，
+    // 避免把正常建链误判成切换。重协商后设置冷却，防止 preference→codec_cb
+    // 再触发自己形成循环。
+    private static final Map<String, Integer> lastSeenRate = new ConcurrentHashMap<>();
+    private static final Map<String, Long> rateRenegoAt = new ConcurrentHashMap<>();
+    // 重连后的静默期：这段时间内 codec callback 的采样率变化不触发再次重连，
+    // 只把基线同步到实际协商值，避免重连过程中的瞬态造成震荡。
+    private static final Map<String, Long> reconnectQuietUntil = new ConcurrentHashMap<>();
+    private static final long RATE_RENEGO_COOLDOWN_MS = 4000L;
+    private static final long RECONNECT_QUIET_MS = 3000L;
 
     @Override public CodecInfo codec() {
         return CODEC;
@@ -98,6 +109,159 @@ public final class L2hcFeature implements CodecFeature {
         // 写偏好必须用 BluetoothHost.codecConfig()：补齐 codecType、priority 用
         // 槽位值 1200000，否则 MIUI 认不出 codec / 栈走 offload，会外放或退化 AAC。
         registerAutoSelect(host);
+        registerRateSwitchReconnect(host);
+    }
+
+    /**
+     * 运行时切采样率（开发者选项 48k↔96k）会让 framework 下发
+     * setCodecConfigPreference → 栈 reconfig(suspend=true)，本 ROM 的 reconfig
+     * 完成后只 "update codec to audio HAL" 不恢复 PCM 采集线程 → 无声。
+     * 已实测：在当前连接上重协商 codec preference 会再次触发同一 reconfig，
+     * 同样无声，此路不通。唯一能绕开的是物理断开再回连——让目标采样率在
+     * 新连接的初始协商阶段生效，根本不进入 reconfig 路径。
+     *
+     * 严格门控（避免误杀 / 震荡 / 干扰自动选码）：
+     *  - 事件设备必须是当前 active device，且当前 codec 必须是我方 L2HC；
+     *    多设备连接时其它设备的任何 codec 事件都不触发（只断触发的这一台）；
+     *  - 只认用户显式速率请求（native kUser+8：2=48k / 8=96k）且协商采样率
+     *    真的变了；排除纠偏 / ROM 默认回落；
+     *  - 单次触发：置 pending 后立刻从基线移除 + 冷却，callback 风暴不再进入；
+     *  - 断连由连接状态机驱动回连，不在 codec 回调里同步操作；
+     *  - 不触碰 registerAutoSelect 的任何逻辑，重连后自动选码照常运行。
+     */
+    private static void registerRateSwitchReconnect(BluetoothHost host) {
+        // 正在等待回连的设备地址（断连后用它精确回连，绝不误伤其它设备）。
+        final java.util.Set<String> pendingReconnect = ConcurrentHashMap.newKeySet();
+        log("stage=l2hc_rate_switch_reconn a2dp=" + host.describeA2dpMethods());
+
+        host.addCodecListener((device, status) -> {
+            if (device == null || status == null) return;
+            BluetoothCodecConfig current = status.getCodecConfig();
+            if (current == null || !CODEC.matches(current)) return;
+            final String addr = device.getAddress();
+            if (pendingReconnect.contains(addr)) return;
+
+            // 必须是当前 active 的 L2HC 设备：多设备时其它耳机切码率/采样率
+            // 一律不触发，也绝不会去断其它设备。
+            BluetoothDevice active = null;
+            try { active = host.activeDevice(); } catch (Throwable ignored) {}
+            if (active == null || !addr.equals(active.getAddress())) return;
+
+            int rate = current.getSampleRate();
+            Integer prev = lastSeenRate.get(addr);
+            if (prev == null) {
+                lastSeenRate.put(addr, rate);
+                log("stage=l2hc_rate baseline addr=" + addr + " rate=" + rate);
+                return;
+            }
+            if (prev == rate) return;
+            long now = System.currentTimeMillis();
+            // 只认用户显式速率请求，排除纠偏 / 默认回落。
+            int request = L2hcNative.nativeLastRateRequest();
+            boolean explicit = request == 2 || request == 8;
+            Long quiet = reconnectQuietUntil.get(addr);
+            if (quiet != null && now < quiet && !explicit) {
+                // 重连静默期 + 无显式请求 = 重连瞬态，只同步基线不动作。
+                // 但有显式请求时说明是用户在静默期内真实又切了一次，必须处理，
+                // 否则那次 reconfig 会无声（17:04:48 失败）。
+                lastSeenRate.put(addr, rate);
+                log("stage=l2hc_rate reconnect_quiet addr=" + addr + " rate=" + rate);
+                return;
+            }
+            lastSeenRate.put(addr, rate);  // 更新基线到新值
+
+            Long last = rateRenegoAt.get(addr);
+            // 冷却只对非显式请求生效；用户主动切换（explicit）必须每次都处理，
+            // 否则快速连切时后一次被冷却吞掉 → reconfig 无声。
+            if (!explicit && last != null && now - last < RATE_RENEGO_COOLDOWN_MS) {
+                log("stage=l2hc_rate switch_cooldown addr=" + addr + " rate=" + rate
+                        + " request=" + request);
+                return;
+            }
+            if (!explicit) {
+                log("stage=l2hc_rate switch_ignore_no_request addr=" + addr
+                        + " rate=" + rate + " request=" + request);
+                return;
+            }
+            // 先把偏好同步到用户刚选的速率：重连后 autoSelect 会读 PREF_RATE_96K
+            // 决定按哪种速率建链。若不同步，重连仍按旧偏好（例：切 48k 时偏好
+            // 还是 96k）建链，等于白断。
+            // request 2 = SAMPLE_RATE_48000 → want96=false；8 = 96000 → true。
+            boolean want96 = request == 8;
+            setRatePreference(want96);
+            log("stage=l2hc_rate switch_pref_updated addr=" + addr + " want96=" + want96);
+
+            // 单次触发：先标记 pending + 冷却，后面的 callback 全部被挡。
+            rateRenegoAt.put(addr, now);
+            pendingReconnect.add(addr);
+            log("stage=l2hc_rate switch_reconnect addr=" + addr + " from=" + prev
+                    + " to=" + rate + " request=" + request);
+            final BluetoothDevice target = device;
+            host.handler.postDelayed(() -> {
+                try {
+                    host.disconnectA2dp(target);
+                    log("stage=l2hc_rate reconnect_disconnect_sent addr=" + addr);
+                } catch (Throwable error) {
+                    // 断连失败：清 pending，回退到不动作，绝不重试造成震荡。
+                    pendingReconnect.remove(addr);
+                    log("stage=l2hc_rate reconnect_disconnect_error=" + error);
+                }
+            }, 150);
+        });
+
+        host.addConnectionListener((device, state) -> {
+            if (device == null) return;
+            final String addr = device.getAddress();
+            if (state == BluetoothProfile.STATE_DISCONNECTED) {
+                // 断连后清基线：重连后重建，避免把连接瞬态当切换。
+                // 注意不清 rateRenegoAt（冷却），避免重连瞬态立刻二次触发。
+                lastSeenRate.remove(addr);
+                if (pendingReconnect.contains(addr)) {
+                    log("stage=l2hc_rate reconnect_disconnected addr=" + addr);
+                    // 延迟回连，给栈一点时间完成断开清理。
+                    host.handler.postDelayed(() -> {
+                        try {
+                            // 用目标速率预设基线：重连后 codec callback 可能迟到，
+                            // 若等它来记基线，用户在 callback 前再切采样率就会被
+                            // 当成冷连接而漏掉。目标速率 = 断连时已写入的偏好。
+                            SharedPreferences p = prefs;
+                            boolean want96 = p != null && p.getBoolean(PREF_RATE_96K, false);
+                            int targetRate = want96 ? BluetoothCodecConfig.SAMPLE_RATE_96000
+                                                    : BluetoothCodecConfig.SAMPLE_RATE_48000;
+                            lastSeenRate.put(addr, targetRate);
+                            reconnectQuietUntil.put(addr,
+                                    System.currentTimeMillis() + RECONNECT_QUIET_MS);
+                            log("stage=l2hc_rate reconnect_baseline_set addr=" + addr
+                                    + " rate=" + targetRate);
+                            host.connectA2dp(device);
+                            log("stage=l2hc_rate reconnect_connect_sent addr=" + addr);
+                        } catch (Throwable error) {
+                            log("stage=l2hc_rate reconnect_connect_error=" + error);
+                        } finally {
+                            pendingReconnect.remove(addr);
+                        }
+                    }, 800);
+                }
+                return;
+            }
+            if (state != BluetoothProfile.STATE_CONNECTED) return;
+            // 冷连接后 codec 协商稳定（Echo1 需几百毫秒）再预设基线。
+            // 否则"开机后第一次切采样率"会和基线建立撞车：切换值被当成基线
+            // 吞掉，检测不到变化 → 不重连 → 无声（17:00:12 第一次异常）。
+            // 只在 L2HC 已成为 current codec 时记，避免记到 AAC 的速率。
+            host.handler.postDelayed(() -> {
+                try {
+                    BluetoothCodecStatus st = host.codecStatus(device);
+                    BluetoothCodecConfig cfg = st == null ? null : st.getCodecConfig();
+                    if (cfg == null || !CODEC.matches(cfg)) return;
+                    if (lastSeenRate.containsKey(addr)) return;  // 已有基线不覆盖
+                    int r = cfg.getSampleRate();
+                    lastSeenRate.put(addr, r);
+                    log("stage=l2hc_rate conn_baseline_set addr=" + addr + " rate=" + r);
+                } catch (Throwable ignored) {}
+            }, 2000);
+        });
+        log("stage=l2hc_rate_switch_reconn installed=1");
     }
 
     /**
@@ -229,12 +393,18 @@ public final class L2hcFeature implements CodecFeature {
         L2hcNative.nativeSetQualityMode(qualityMode);
         if (prefs != null) prefs.edit().putInt(PREF_QUALITY, qualityMode).apply();
         log("stage=l2hc_quality applied=" + qualityMode + " persisted=" + (prefs != null));
+        broadcastState(context);
+    }
+
+    /** 把当前档位 + 协商出的码率阶梯发给 Settings，供开发者选项显示真实 kbps。 */
+    private static void broadcastState(Context context) {
         BroadcastOptions options = BroadcastOptions.makeBasic();
         options.setShareIdentityEnabled(true);
-        context.sendBroadcast(new Intent(L2hcSettingsQualityBridge.ACTION_STATE)
+        Intent state = new Intent(L2hcSettingsQualityBridge.ACTION_STATE)
                 .setPackage(PortRuntime.SETTINGS)
-                .putExtra(L2hcSettingsQualityBridge.EXTRA_MODE, qualityMode), null,
-                options.toBundle());
+                .putExtra(L2hcSettingsQualityBridge.EXTRA_MODE, qualityMode)
+                .putExtra(L2hcSettingsQualityBridge.EXTRA_LADDER, L2hcNative.nativeBitrateLadder());
+        context.sendBroadcast(state, null, options.toBundle());
     }
 
     /**
@@ -397,6 +567,8 @@ public final class L2hcFeature implements CodecFeature {
         host.addCodecListener((device, status) -> {
             BluetoothCodecConfig current = status == null ? null : status.getCodecConfig();
             if (current == null || !CODEC.matches(current)) return;
+            // 协商完成后把真实阶梯同步给 Settings，让开发者选项显示真实 kbps。
+            broadcastState(host.context);
             if (rateTask[0] != null) host.handler.removeCallbacks(rateTask[0]);
             host.handler.postDelayed(rateTask[0], 1000);
         });

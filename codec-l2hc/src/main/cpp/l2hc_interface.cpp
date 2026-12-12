@@ -359,6 +359,19 @@ int32_t current_bitrate_bps() {
     return static_cast<int32_t>(__atomic_load_n(&active_bitrate, __ATOMIC_RELAXED)) * 1000;
 }
 
+size_t bitrate_ladder_snapshot(uint16_t* out, size_t capacity) {
+    const uint32_t n = g_ladder_size;
+    const size_t count = n < capacity ? static_cast<size_t>(n) : capacity;
+    if (out) {
+        for (size_t i = 0; i < count; ++i) out[i] = g_ladder[i];
+    }
+    return count;
+}
+
+uint32_t active_bitrate_kbps() {
+    return __atomic_load_n(&active_bitrate, __ATOMIC_RELAXED);
+}
+
 const port::EncoderInterface* bind(const port::StackApi& stack) {
     if (!stack.allocate || !vendor_open()) {
         info("l2hc_vendor_unavailable", 0, 0);

@@ -25,6 +25,8 @@ final class L2hcSettingsQualityBridge {
     static final String ACTION_QUERY = "io.github.wxxsfxyzm.codecinjector.action.L2HC_QUALITY_QUERY";
     static final String ACTION_STATE = "io.github.wxxsfxyzm.codecinjector.action.L2HC_QUALITY_STATE";
     static final String EXTRA_MODE = "mode";
+    // 蓝牙进程协商出的码率阶梯（kbps，从高到低），用于显示每个档位的真实值。
+    static final String EXTRA_LADDER = "ladder";
     private static final String TAG = "CodecInjectorSettings";
     private static final String KEY = "bluetooth_a2dp_l2hc_bitrate_mode";
     private static final String SSC_KEY = "bluetooth_a2dp_ssc_bitrate_mode";
@@ -42,6 +44,8 @@ final class L2hcSettingsQualityBridge {
     private static int mode;
     private static boolean l2hc;
     private static boolean receiverRegistered;
+    // 从蓝牙进程收到的实时码率阶梯（kbps，从高到低）；为空时只显示文案。
+    private static int[] ladder = new int[0];
 
     private L2hcSettingsQualityBridge() {
     }
@@ -165,6 +169,8 @@ final class L2hcSettingsQualityBridge {
             @Override public void onReceive(Context ctx, Intent intent) {
                 if (!"com.android.bluetooth".equals(getSentFromPackage())) return;
                 mode = intent.getIntExtra(EXTRA_MODE, 0);
+                int[] received = intent.getIntArrayExtra(EXTRA_LADDER);
+                if (received != null) ladder = received;
                 refresh();
             }
         }, new IntentFilter(ACTION_STATE), null, new Handler(Looper.getMainLooper()),
@@ -181,21 +187,33 @@ final class L2hcSettingsQualityBridge {
     private static CharSequence[] entries() {
         // 文案与 l2hc_interface.cpp::bitrate_for_mode() 保持同步。
         //
-        // 档位不再对应固定的 kbps，而是*协商到的码率掩码里的第 N 档*。
-        // 掩码来自耳机在 GET_CAPABILITIES 里的通告（档位表见
-        // l2hc_codec_info.h：bit4..bit11 = 96/144/192/256/320/528/640/960）。
-        // 这副 0x4C37 耳机通告 0x0160 = {144, 192, 320}，所以实际阶梯是
-        // 320 / 192 / 144 kbps —— 码率永远不会跑出宣告范围。
-        //
-        // 措辞沿用系统 LDAC 播放质量项的句式。档位 0 是真自适应，从最高档起步，
-        // 遇 ACL 拥塞降档，长时间干净后恢复。
-        return new CharSequence[] {
-                "尽可能提供更佳音质（自适应比特率）",
-                "偏重音频质量（最高档）",
-                "偏重音频质量（次高档）",
+        // 档位对应*协商到的码率掩码里的第 N 档*，真实 kbps 随耳机变化。
+        // 蓝牙进程把协商出的阶梯广播过来（EXTRA_LADDER，从高到低），这里
+        // 给每个档位附上真实值；还没起流时阶梯为空，只显示文案。
+        // 档位 0 自适应从最高档起步，遇 ACL 拥塞降档，长时间干净后恢复。
+        final String[] labels = {
+                "自适应比特率",
+                "偏重音频质量",
+                "偏重音频质量",
                 "兼顾音频和连接质量",
-                "偏重连接质量（最低档）",
+                "偏重连接质量",
         };
+        CharSequence[] out = new CharSequence[labels.length];
+        for (int i = 0; i < labels.length; ++i) {
+            // mode 0 起点是最高档（ladder[0]）；mode N 取 ladder[N-1]。
+            int tier = (i == 0) ? 0 : (i - 1);
+            String suffix = "";
+            if (tier < ladder.length) {
+                suffix = "（" + ladder[tier] + " kbps）";
+            }
+            if (i == 0) {
+                out[i] = "尽可能提供更佳音质（" +
+                        (suffix.isEmpty() ? "自适应比特率" : "自适应 " + ladder[0] + " kbps") + "）";
+            } else {
+                out[i] = labels[i] + suffix;
+            }
+        }
+        return out;
     }
 
     private static void refresh() {

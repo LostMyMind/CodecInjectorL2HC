@@ -24,6 +24,9 @@ extern "C" __attribute__((visibility("default"), used)) JNIEXPORT void JNICALL
 Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeSetRate96k(JNIEnv*, jclass,
                                                                         jboolean enabled) {
     l2hc::set_rate_preference(enabled == JNI_TRUE);
+    // 让 codec_info 路由报出的 cfg 采样率跟随同一偏好，避免 cfg=48k 与
+    // CIE/encoder=96k 分裂（开发者选项显式请求 kUser+8 仍优先于本偏好）。
+    port::note_preferred_rate(enabled == JNI_TRUE ? 96000 : 48000);
     port::info("l2hc_rate_96k_pref", enabled == JNI_TRUE, 0);
 }
 
@@ -32,4 +35,23 @@ Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeSetRate96k(JNIEnv*,
 extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jint JNICALL
 Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeLastRateRequest(JNIEnv*, jclass) {
     return static_cast<jint>(l2hc::last_rate_request_value());
+}
+
+// 协商出的码率阶梯（kbps，从高到低）。开发者选项用它显示每个档位的真实值。
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jintArray JNICALL
+Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeBitrateLadder(JNIEnv* env, jclass) {
+    uint16_t kbps[8] = {0};
+    const size_t n = l2hc::bitrate_ladder_snapshot(kbps, 8);
+    jintArray out = env->NewIntArray(static_cast<jsize>(n));
+    if (!out) return nullptr;
+    jint values[8];
+    for (size_t i = 0; i < n; ++i) values[i] = static_cast<jint>(kbps[i]);
+    env->SetIntArrayRegion(out, 0, static_cast<jsize>(n), values);
+    return out;
+}
+
+// 当前自适应实际码率（kbps），0 表示还没有起流。
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jint JNICALL
+Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeActiveBitrateKbps(JNIEnv*, jclass) {
+    return static_cast<jint>(l2hc::active_bitrate_kbps());
 }
