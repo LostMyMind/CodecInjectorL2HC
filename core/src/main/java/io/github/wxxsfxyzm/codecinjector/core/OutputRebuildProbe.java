@@ -27,8 +27,6 @@ public final class OutputRebuildProbe {
     private static final String TAG = "CodecInjector";
 
     public static final boolean OUTPUT_REBUILD_PROBE = true;
-    /** Phase 2 single AVAILABLE -- disabled, superseded by A2. Kept for one-key history. */
-    public static final boolean FORCE_L2HC_AVAILABLE = false;
     /** A2 full cycle switch. Flip to false to fully disable the fix (probe still logs). */
     public static final boolean FORCE_FULL_CYCLE = true;
 
@@ -43,9 +41,7 @@ public final class OutputRebuildProbe {
     private static final String INVENTORY = "com.android.server.audio.AudioDeviceInventory";
     private static final String BT_DEVICE_INFO = "com.android.server.audio.AudioDeviceBroker$BtDeviceInfo";
 
-    private static Object sLastA2dpAda;
     private static int sLastA2dpCodec;
-    private static Method sSetDeviceConnectionState;
     private static final ThreadLocal<Boolean> sInForce = new ThreadLocal<>();
 
     // A2 reflection cache (all resolved lazily in install()).
@@ -143,7 +139,6 @@ public final class OutputRebuildProbe {
             Class<?> ada = Class.forName("android.media.AudioDeviceAttributes", false, loader);
             Method method = audioSystem.getDeclaredMethod(
                     "setDeviceConnectionState", ada, int.class, int.class, boolean.class);
-            sSetDeviceConnectionState = method;
             xposed.hook(method).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                     .intercept(chain -> {
                         Object result = chain.proceed();
@@ -153,7 +148,6 @@ public final class OutputRebuildProbe {
                             Object device = chain.getArg(0);
                             String dev = device == null ? "null" : String.valueOf(device);
                             if (state == 1 && dev.contains("bt_a2dp")) {
-                                sLastA2dpAda = device;
                                 sLastA2dpCodec = codec;
                             }
                             Log.w(TAG, "stage=outprobe event=set_apm_state"

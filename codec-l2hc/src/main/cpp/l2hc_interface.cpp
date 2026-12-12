@@ -6,7 +6,6 @@
 
 #include "l2hc_interface.h"
 
-#include <math.h>
 #include <string.h>
 #include <time.h>
 
@@ -109,35 +108,9 @@ uint64_t now_us() {
            static_cast<uint64_t>(ts.tv_nsec) / 1000ULL;
 }
 
-// --- 诊断：注入已知的非零 PCM 音调来定位无声 ---
-// 这个诊断已完成使命：现场日志确认软件会话、编码器、packetizer 和 AVDT
-// 写路径都在跑（raw_fmq_read got==want==2880、write_req a=1 b=0）。
-// 随后耳机在约 32 帧合成音调后把码流 ABORT（avdt ErrorCode:1）。
-// 把真实的 FMQ PCM 放回线上，让对方收到音乐而不是 1 kHz 测试音。
-//
-constexpr bool kInjectTone = false;
-constexpr int32_t kToneAmplitude = 6000000;  // 24-bit 有符号峰值约 8388607
-uint64_t tone_phase;                          // 累计采样数，保持相位连续
-uint32_t inject_logs;
+// 诊断计数：raw_fmq_read 证明取到了 PCM；frame_logs 记录帧长/帧头快照。
 uint32_t raw_read_logs;
 uint32_t frame_logs;
-
-void fill_tone(uint8_t* dst, uint32_t frames, uint32_t rate) {
-    const double step = 2.0 * 3.141592653589793 * 1000.0 / static_cast<double>(rate);
-    for (uint32_t i = 0; i < frames; ++i) {
-        const int32_t value = static_cast<int32_t>(
-            kToneAmplitude * sin(static_cast<double>(tone_phase + i) * step));
-        uint8_t* s = dst + i * kChannels * kBytesPerSample;
-        for (uint32_t c = 0; c < kChannels; ++c) {
-            uint8_t* p = s + c * kBytesPerSample;
-            p[0] = static_cast<uint8_t>(value & 0xff);
-            p[1] = static_cast<uint8_t>((value >> 8) & 0xff);
-            p[2] = static_cast<uint8_t>((value >> 16) & 0xff);
-        }
-    }
-    tone_phase += frames;
-}
-// --- 诊断结束 ---
 
 void reset() {
     pcm_fill = 0;
@@ -303,27 +276,18 @@ void send_frames(uint64_t /*timestamp_us*/) {
 
     uint32_t emitted = 0;
     for (uint32_t i = 0; i < due; ++i) {
-        if (!kInjectTone && pcm_fill < block_bytes) {
+        if (pcm_fill < block_bytes) {
             const uint32_t want = block_bytes - pcm_fill;
             const uint32_t got = read_pcm(pcm + pcm_fill, want);
             if (got > want) {  // 绝不信任外部回调返回的计数
                 faulted = true;
                 return;
             }
-            // 诊断：偶尔记录一次原始 FMQ 读取，证明它仍为零。
+            // 诊断：偶尔记录一次原始 FMQ 读取，确认 PCM 真的被读到。
             if (raw_read_logs++ < 4)
                 info("raw_fmq_read", static_cast<int>(got), static_cast<int>(want));
             pcm_fill += got;
             if (pcm_fill < block_bytes) break;  // 真的短读：保留部分数据，不推进时钟
-        }
-
-        if (kInjectTone) {
-            // 用已知的 1 kHz 音调覆盖整个块，忽略空 FMQ 送来的内容。
-            // 每声道 frame_samples 个采样，24-bit 立体声。
-            fill_tone(pcm, frame_samples, sample_rate);
-            pcm_fill = 0;
-            if (inject_logs++ < 4)
-                info("inject_tone", static_cast<int>(frame_samples), static_cast<int>(sample_rate));
         }
 
         alignas(8) uint8_t out[kMaxFrameBytes];

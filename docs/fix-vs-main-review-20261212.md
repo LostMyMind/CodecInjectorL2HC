@@ -1,7 +1,18 @@
 # FIX 分支 vs main 改动审查：证伪残留与可优化项
 
-> 2026-12-12 13:10 落盘。仅审查，未改任何代码。
-> 对比基准：`main@cc06385` → `fix@20f89ac` + 工作区未提交改动。
+> 2026-12-12 13:10 落盘；13:30 更新执行状态。
+> 对比基准：`main@cc06385` → `fix@20f89ac`（现已 `efaee20`）。
+>
+> **执行状态**：A 级（3 项）、B 级（音调注入链）、C 级（session_probe）已于 13:30 全部清理，
+> `BUILD SUCCESSFUL` 编译通过（native + Java 均重编）。D/E 级与 B1 属行为决策，仍待拍板、未动。
+>
+> **13:48 上机验证（清理后）**：装机重启，断连重连 3 次，用户耳朵确认正常。
+> 每次坏路径指纹 `Ignore calling startSession` 均命中，A2 随即介入：
+> `outfix unavailable` → `[bluetooth] createAudioPatch` → `set_apm_state state=1 codec=0x7f000000`
+> → `outfix available_l2hc`，Q6 `session_restart` 同步触发。
+> player `deviceIds:[53]/[102]`（映射 bt_a2dp、codec=7f000000）非 `[3]` 扬声器，
+> Active communication device = bt_a2dp。清理项 `session_probe`/`inject_tone` 日志为 0。
+> 清理未引入回归，闭环保持。快照：`.cache/post_cleanup_boot.log` / `.cache/post_cleanup_test.log`。
 
 ## 0. 结论速览
 

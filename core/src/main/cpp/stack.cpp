@@ -133,11 +133,6 @@ bool observe_setup_codec(const void* config) {
     //       session，新的 software session 从未 start → 无声。这里补 end/start。
     // 用 `new_registered_codec` 把关（只有我们的 codec 才会让 encoder init 先于
     // setup_codec），这样绝不会碰 AAC/LDAC 的会话。
-    // 诊断打点：把 4 个变量编码进 a/b，坐实重建条件卡在哪一条。
-    // a = session_started*1000 + configured_rate; b = new_registered_codec*10 + session_rate/1000
-    info("session_probe",
-         (session_started ? 1000 : 0) + static_cast<int>(configured_rate),
-         (new_registered_codec ? 10 : 0) + static_cast<int>(session_rate / 1000));
     // 坏路径首次连 AAC 走 hardware offload，栈侧不经过 start_session hook →
     // session_started 可能为 false。此时仍需在切到我方 codec 时重建 software session。
     // 用 new_registered_codec 把关（只有我们的 codec 才让 encoder init 先于 setup_codec），
