@@ -50,6 +50,19 @@ Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeBitrateLadder(JNIEn
     return out;
 }
 
+// 开发者选项的显示档位表：扁平数组 [role0, kbps0, role1, kbps1, ...]。
+// role 见 l2hc_interface.h 的 DisplayRole；kbps 是该档真实码率。
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jintArray JNICALL
+Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeDisplayEntries(JNIEnv* env, jclass) {
+    uint32_t pairs[16];
+    const size_t n = l2hc::display_entries_snapshot(pairs, 16);
+    jintArray out = env->NewIntArray(static_cast<jsize>(n * 2));
+    if (!out) return nullptr;
+    env->SetIntArrayRegion(out, 0, static_cast<jsize>(n * 2),
+                           reinterpret_cast<const jint*>(pairs));
+    return out;
+}
+
 // 当前自适应实际码率（kbps），0 表示还没有起流。
 extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jint JNICALL
 Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeActiveBitrateKbps(JNIEnv*, jclass) {

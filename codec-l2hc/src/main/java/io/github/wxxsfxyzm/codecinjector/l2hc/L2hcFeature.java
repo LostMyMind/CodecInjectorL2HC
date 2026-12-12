@@ -388,22 +388,39 @@ public final class L2hcFeature implements CodecFeature {
     }
 
     /** 在开发者选项里选中的码率档位；持久化以便进程重启后保留。 */
+    /**
+     * 显示表实际条目数（含自适应项）。档位数随耳机声明的码率+超频档变化，
+     * mode 的合法范围必须是动态的：写死 <=4 会把 mode=5（960 超频档）钳成 0，
+     * 表现为「选 960 变自适应」。还没起流时表为空，返回 1（只有自适应）。
+     */
+    private static int displayEntryCount() {
+        int[] pairs = L2hcNative.nativeDisplayEntries();
+        int n = pairs != null ? pairs.length / 2 : 0;
+        return n > 0 ? n : 1;
+    }
+
+    private static int clampMode(int candidate) {
+        int max = displayEntryCount() - 1;
+        return candidate >= 0 && candidate <= max ? candidate : 0;
+    }
+
     private static void setQualityMode(Context context, int mode, SharedPreferences prefs) {
-        qualityMode = mode >= 0 && mode <= 4 ? mode : 0;
+        qualityMode = clampMode(mode);
         L2hcNative.nativeSetQualityMode(qualityMode);
         if (prefs != null) prefs.edit().putInt(PREF_QUALITY, qualityMode).apply();
         log("stage=l2hc_quality applied=" + qualityMode + " persisted=" + (prefs != null));
         broadcastState(context);
     }
 
-    /** 把当前档位 + 协商出的码率阶梯发给 Settings，供开发者选项显示真实 kbps。 */
+    /** 把当前档位 + 显示档位表（role/kbps 对）发给 Settings，供开发者选项渲染。 */
     private static void broadcastState(Context context) {
         BroadcastOptions options = BroadcastOptions.makeBasic();
         options.setShareIdentityEnabled(true);
         Intent state = new Intent(L2hcSettingsQualityBridge.ACTION_STATE)
                 .setPackage(PortRuntime.SETTINGS)
                 .putExtra(L2hcSettingsQualityBridge.EXTRA_MODE, qualityMode)
-                .putExtra(L2hcSettingsQualityBridge.EXTRA_LADDER, L2hcNative.nativeBitrateLadder());
+                .putExtra(L2hcSettingsQualityBridge.EXTRA_LADDER,
+                          L2hcNative.nativeDisplayEntries());
         context.sendBroadcast(state, null, options.toBundle());
     }
 
@@ -460,7 +477,10 @@ public final class L2hcFeature implements CodecFeature {
             log("stage=l2hc_quality migrated=" + saved + "->" + migrated);
             saved = migrated;
         }
-        qualityMode = saved >= 0 && saved <= 4 ? saved : 0;
+        // 恢复时可能还没起流（显示表为空），不能用 displayEntryCount 钳制，
+        // 否则持久化的高档位(如 960=5)会被清成 0。信任保存值，native 侧
+        // set_quality_mode 有自己的容量钳制兜底。
+        qualityMode = saved >= 0 ? saved : 0;
         if (!restored.getBoolean(PREF_QUALITY_TIER_RESET, false)) {
             // 档位语义从「固定 kbps」改成「掩码里的第 N 档」。旧值直接沿用会
             // 凭空掉档（旧 2 = 640 kbps，新语义 = 第二档 = 192 kbps），

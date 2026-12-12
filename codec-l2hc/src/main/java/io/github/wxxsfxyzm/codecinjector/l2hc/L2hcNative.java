@@ -34,6 +34,13 @@ final class L2hcNative {
     /** 协商出的码率阶梯（kbps，从高到低）；还没起流时返回空数组。 */
     static native int[] nativeBitrateLadder();
 
+    /**
+     * 开发者档位显示表，扁平 [role, kbps, role, kbps, ...]。
+     * role: 0=自适应起点 1=偏重连接质量 2=兼顾 3=偏重音频质量 4=超频档位。
+     * 由耳机声明档位 + 未声明的 320/640/960（超频）去重后升序生成。
+     */
+    static native int[] nativeDisplayEntries();
+
     /** 当前自适应实际码率（kbps），0 表示还没有起流。 */
     static native int nativeActiveBitrateKbps();
 }

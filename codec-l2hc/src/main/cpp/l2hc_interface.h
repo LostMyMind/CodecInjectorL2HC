@@ -28,4 +28,20 @@ size_t bitrate_ladder_snapshot(uint16_t* out, size_t capacity);
 // 当前自适应实际码率（kbps）。
 uint32_t active_bitrate_kbps();
 
+// 开发者选项的显示档位角色。显示表由「耳机声明的档位 + 固定 320/640/960
+// 中未声明的超频档」去重后生成，角色由档位在声明集合里的位置决定。
+enum DisplayRole : uint32_t {
+    kRoleAdaptive = 0,       // 自适应（mode 0，始终第一项）
+    kRoleConnection = 1,     // 偏重连接质量（声明档位里最低的）
+    kRoleBalanced = 2,       // 兼顾音频和连接质量（声明档位的中间项）
+    kRoleQuality = 3,        // 偏重音频质量（声明档位里最高的）
+    kRoleOverclock = 4,      // 超频档位（耳机未声明的固定 320/640/960）
+};
+// 显示表快照：成对写入 (role, kbps)，第一项恒为 (kRoleAdaptive, 最高档 kbps)。
+// 返回写入的*项数*（role/kbps 对），最多 capacity 对。Settings 用同一张表渲染，
+// 蓝牙侧 mode 直接索引它，保证显示与生效码率一一对应。
+size_t display_entries_snapshot(uint32_t* out, size_t capacity);
+// 显示表第 mode 项的 kbps（mode 0 = 自适应，返回自适应起点码率）。
+uint32_t bitrate_for_display_mode(uint32_t mode);
+
 }  // namespace l2hc

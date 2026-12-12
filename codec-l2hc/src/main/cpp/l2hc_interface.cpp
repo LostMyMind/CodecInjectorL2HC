@@ -65,12 +65,79 @@ void build_ladder(uint16_t mask) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// 开发者选项的显示表。
+//
+// 显示集合 = 耳机声明的所有档位 + {320, 640, 960} 中未声明的固定档，去重。
+// 声明档位按其在声明集合中的位置命名：最低=连接、最高=质量、中间=兼顾；
+// 只有一档时叫连接质量，两档时无「兼顾」。未声明的固定档=超频档位。
+// 第一项恒为自适应，起点取声明集合的最高档（不取超频档，避免默认就超频）。
+//
+// 显示表与 mode 一一对应：mode N 就是 display[N]，N 越大码率越高。
+// 用户选超频档会真跑该值（承担对方解码器不支持而静音的风险，已确认）。
+constexpr uint32_t kDisplayCapacity = 16;  // role+kbps 对数上限
+uint32_t g_display[kDisplayCapacity][2];  // [i][0]=role, [i][1]=kbps
+uint32_t g_display_size = 0;
+
+// 固定的三个「知名档」，无论耳机是否声明都会出现在显示表里（未声明=超频）。
+constexpr uint16_t kFixedTiers[] = {320, 640, 960};
+constexpr size_t kFixedTierCount = sizeof(kFixedTiers) / sizeof(kFixedTiers[0]);
+
+bool ladder_has(uint16_t kbps) {
+    for (uint32_t i = 0; i < g_ladder_size; ++i)
+        if (g_ladder[i] == kbps) return true;
+    return false;
+}
+
+void add_display(uint32_t role, uint16_t kbps) {
+    if (g_display_size >= kDisplayCapacity) return;
+    // 第 0 项自适应不参与去重（它的 kbps 只是起点展示，与具体档位同值也保留）。
+    // 具体档位之间按码率去重：原生档先加入，超频档因此自动被挡掉。
+    for (uint32_t i = 1; i < g_display_size; ++i)
+        if (g_display[i][1] == kbps) return;
+    g_display[g_display_size][0] = role;
+    g_display[g_display_size][1] = kbps;
+    ++g_display_size;
+}
+
+void build_display() {
+    g_display_size = 0;
+    // 第 0 项恒为自适应，kbps 记声明集合最高档（自适应起点）。
+    add_display(kRoleAdaptive, g_ladder_size ? g_ladder[0] : kFallbackBitrate);
+    // g_ladder 从高到低；声明档位的角色按位置定。
+    // 只有一档 → 连接质量；两档 → [最高=质量, 最低=连接]；
+    // 三档及以上 → 最高=质量、最低=连接、中间=兼顾。
+    const uint32_t n = g_ladder_size;
+    for (uint32_t i = 0; i < n; ++i) {
+        uint32_t role;
+        if (n == 1) role = kRoleConnection;
+        else if (i == 0) role = kRoleQuality;
+        else if (i + 1 == n) role = kRoleConnection;
+        else role = kRoleBalanced;
+        add_display(role, g_ladder[i]);
+    }
+    // 固定档里未声明的补成超频档（从低到高，保证显示表整体码率递增）。
+    for (size_t j = 0; j < kFixedTierCount; ++j) {
+        if (!ladder_has(kFixedTiers[j]))
+            add_display(kRoleOverclock, kFixedTiers[j]);
+    }
+    // 第 1 项起按 kbps 升序排列（第 0 项自适应固定不动）。
+    // 简单插入排序，条目极少（<=16）。
+    for (uint32_t i = 2; i < g_display_size; ++i) {
+        for (uint32_t k = i; k > 1 && g_display[k][1] < g_display[k - 1][1]; --k) {
+            uint32_t r = g_display[k][0], b = g_display[k][1];
+            g_display[k][0] = g_display[k - 1][0];
+            g_display[k][1] = g_display[k - 1][1];
+            g_display[k - 1][0] = r;
+            g_display[k - 1][1] = b;
+        }
+    }
+}
+
 uint32_t bitrate_for_mode(uint32_t mode) {
-    if (g_ladder_size == 0) return kFallbackBitrate;
-    // 档位 0 = 自适应，从最高档起步；1..4 = 阶梯的第 1..4 档。
-    uint32_t index = (mode == 0) ? 0 : (mode - 1);
-    if (index >= g_ladder_size) index = g_ladder_size - 1;
-    return g_ladder[index];
+    if (g_display_size == 0) return kFallbackBitrate;
+    uint32_t index = mode < g_display_size ? mode : g_display_size - 1;
+    return g_display[index][1];
 }
 
 // 一个 10 ms 的 PCM 块，packed 24-bit 立体声。96 kHz 下是 960*2*3 = 5760
@@ -216,8 +283,9 @@ void init(const port::PeerParams* peer, void* codec, Read read, Enqueue write) {
     frame_samples = sample_rate >= 88200 ? 960 : 480;
     block_bytes = frame_samples * kChannels * kBytesPerSample;
     const uint16_t mtu = peer && peer->mtu >= 128 ? peer->mtu : 672;
-    // 码率阶梯由协商到的掩码生成：编码器不会跑出宣告范围。
+    // 码率阶梯由协商到的掩码生成；显示表 = 声明档位 + 未声明的固定档(超频)。
     build_ladder(codec_bitrate_mask(codec));
+    build_display();
     const uint32_t bitrate = bitrate_for_mode(__atomic_load_n(&quality_mode, __ATOMIC_RELAXED));
     if (!vendor_configure(sample_rate, static_cast<int>(kBits), static_cast<int>(kChannels),
                           static_cast<int>(frame_samples), static_cast<int>(bitrate))) {
@@ -343,7 +411,8 @@ const port::EncoderInterface kInterface{
 }  // namespace
 
 void set_quality_mode(uint32_t mode) {
-    const uint32_t safe = mode <= 4 ? mode : 0U;
+    // 显示表条目数可变（声明档 + 超频档），上限由容量约束；越界回自适应。
+    const uint32_t safe = mode < kDisplayCapacity ? mode : 0U;
     __atomic_store_n(&quality_mode, safe, __ATOMIC_RELAXED);
     // 当流正在播放时，开发者选项的改动应当无需重连就能听到。
     // 重置自适应状态并立即应用新的基准速率；下次会话 init() 也会重新应用。
@@ -366,6 +435,21 @@ size_t bitrate_ladder_snapshot(uint16_t* out, size_t capacity) {
         for (size_t i = 0; i < count; ++i) out[i] = g_ladder[i];
     }
     return count;
+}
+
+size_t display_entries_snapshot(uint32_t* out, size_t capacity) {
+    const size_t count = g_display_size < capacity ? static_cast<size_t>(g_display_size) : capacity;
+    for (size_t i = 0; i < count; ++i) {
+        out[i * 2] = g_display[i][0];
+        out[i * 2 + 1] = g_display[i][1];
+    }
+    return count;  // 项数；调用方按 2*count 读 uint32
+}
+
+uint32_t bitrate_for_display_mode(uint32_t mode) {
+    if (g_display_size == 0) return kFallbackBitrate;
+    uint32_t index = mode < g_display_size ? mode : g_display_size - 1;
+    return g_display[index][1];
 }
 
 uint32_t active_bitrate_kbps() {

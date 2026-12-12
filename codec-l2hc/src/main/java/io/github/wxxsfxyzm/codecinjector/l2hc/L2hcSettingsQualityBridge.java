@@ -25,8 +25,14 @@ final class L2hcSettingsQualityBridge {
     static final String ACTION_QUERY = "io.github.wxxsfxyzm.codecinjector.action.L2HC_QUALITY_QUERY";
     static final String ACTION_STATE = "io.github.wxxsfxyzm.codecinjector.action.L2HC_QUALITY_STATE";
     static final String EXTRA_MODE = "mode";
-    // 蓝牙进程协商出的码率阶梯（kbps，从高到低），用于显示每个档位的真实值。
+    // 蓝牙进程发来的显示档位表：扁平 [role, kbps, role, kbps, ...]。
     static final String EXTRA_LADDER = "ladder";
+    // role 与 native 的 DisplayRole 对齐。
+    private static final int ROLE_ADAPTIVE = 0;
+    private static final int ROLE_CONNECTION = 1;
+    private static final int ROLE_BALANCED = 2;
+    private static final int ROLE_QUALITY = 3;
+    private static final int ROLE_OVERCLOCK = 4;
     private static final String TAG = "CodecInjectorSettings";
     private static final String KEY = "bluetooth_a2dp_l2hc_bitrate_mode";
     private static final String SSC_KEY = "bluetooth_a2dp_ssc_bitrate_mode";
@@ -44,8 +50,8 @@ final class L2hcSettingsQualityBridge {
     private static int mode;
     private static boolean l2hc;
     private static boolean receiverRegistered;
-    // 从蓝牙进程收到的实时码率阶梯（kbps，从高到低）；为空时只显示文案。
-    private static int[] ladder = new int[0];
+    // 从蓝牙进程收到的显示档位表：[role, kbps] 对；为空时只显示兜底文案。
+    private static int[] displayPairs = new int[0];
 
     private L2hcSettingsQualityBridge() {
     }
@@ -170,7 +176,7 @@ final class L2hcSettingsQualityBridge {
                 if (!"com.android.bluetooth".equals(getSentFromPackage())) return;
                 mode = intent.getIntExtra(EXTRA_MODE, 0);
                 int[] received = intent.getIntArrayExtra(EXTRA_LADDER);
-                if (received != null) ladder = received;
+                if (received != null) displayPairs = received;
                 refresh();
             }
         }, new IntentFilter(ACTION_STATE), null, new Handler(Looper.getMainLooper()),
@@ -184,34 +190,36 @@ final class L2hcSettingsQualityBridge {
         context.sendBroadcast(intent.setPackage("com.android.bluetooth"), null, options.toBundle());
     }
 
+    private static String roleLabel(int role, int kbps) {
+        String name;
+        switch (role) {
+            case ROLE_CONNECTION: name = "偏重连接质量"; break;
+            case ROLE_BALANCED: name = "兼顾音频和连接质量"; break;
+            case ROLE_QUALITY: name = "偏重音频质量"; break;
+            case ROLE_OVERCLOCK: name = "超频档位"; break;
+            case ROLE_ADAPTIVE:
+            default:
+                return "尽可能提供更佳音质（自适应" +
+                        (kbps > 0 ? " " + kbps + " kbps" : "比特率") + "）";
+        }
+        return name + "（" + kbps + " kbps）";
+    }
+
     private static CharSequence[] entries() {
-        // 文案与 l2hc_interface.cpp::bitrate_for_mode() 保持同步。
-        //
-        // 档位对应*协商到的码率掩码里的第 N 档*，真实 kbps 随耳机变化。
-        // 蓝牙进程把协商出的阶梯广播过来（EXTRA_LADDER，从高到低），这里
-        // 给每个档位附上真实值；还没起流时阶梯为空，只显示文案。
-        // 档位 0 自适应从最高档起步，遇 ACL 拥塞降档，长时间干净后恢复。
-        final String[] labels = {
-                "自适应比特率",
-                "偏重音频质量",
-                "偏重音频质量",
-                "兼顾音频和连接质量",
-                "偏重连接质量",
-        };
-        CharSequence[] out = new CharSequence[labels.length];
-        for (int i = 0; i < labels.length; ++i) {
-            // mode 0 起点是最高档（ladder[0]）；mode N 取 ladder[N-1]。
-            int tier = (i == 0) ? 0 : (i - 1);
-            String suffix = "";
-            if (tier < ladder.length) {
-                suffix = "（" + ladder[tier] + " kbps）";
-            }
-            if (i == 0) {
-                out[i] = "尽可能提供更佳音质（" +
-                        (suffix.isEmpty() ? "自适应比特率" : "自适应 " + ladder[0] + " kbps") + "）";
-            } else {
-                out[i] = labels[i] + suffix;
-            }
+        // 显示表来自蓝牙进程：[role, kbps] 对，已按码率升序去重。
+        // 渲染规则：
+        //   耳机声明的最低档=偏重连接质量、最高档=偏重音频质量、中间=兼顾；
+        //   声明档只有一档时按连接质量、两档时无「兼顾」；
+        //   320/640/960 中耳机未声明的补成「超频档位」——用户选它就真跑该值
+        //   （main 已验证 640/960 能打通，960 不稳，风险由用户承担）。
+        // 还没起流（表为空）时只显示一个自适应兜底，避免空下拉。
+        int pairs = displayPairs.length / 2;
+        if (pairs == 0) {
+            return new CharSequence[]{"尽可能提供更佳音质（自适应比特率）"};
+        }
+        CharSequence[] out = new CharSequence[pairs];
+        for (int i = 0; i < pairs; ++i) {
+            out[i] = roleLabel(displayPairs[i * 2], displayPairs[i * 2 + 1]);
         }
         return out;
     }
@@ -222,11 +230,17 @@ final class L2hcSettingsQualityBridge {
         try {
             Class<?> c = target.getClass();
             CharSequence[] entries = entries();
+            // 档位数随耳机变化，entryValues 必须同步生成 0..N-1；
+            // 固定 5 个会让选中值与实际档位错配。
+            CharSequence[] values = new CharSequence[entries.length];
+            for (int i = 0; i < entries.length; ++i) values[i] = Integer.toString(i);
+            c.getMethod("setEntryValues", CharSequence[].class).invoke(target, (Object) values);
             c.getMethod("setEntries", CharSequence[].class).invoke(target, (Object) entries);
             c.getMethod("setEnabled", boolean.class).invoke(target, l2hc);
-            c.getMethod("setValue", String.class).invoke(target, Integer.toString(mode));
+            int safeMode = mode >= 0 && mode < entries.length ? mode : 0;
+            c.getMethod("setValue", String.class).invoke(target, Integer.toString(safeMode));
             c.getMethod("setSummary", CharSequence.class)
-                    .invoke(target, l2hc ? entries[mode] : "仅在使用 L2HC 时可用");
+                    .invoke(target, l2hc ? entries[safeMode] : "仅在使用 L2HC 时可用");
         } catch (ReflectiveOperationException error) {
             Log.e(TAG, "stage=l2hc_settings_quality event=refresh_failed error=" + error);
         }
