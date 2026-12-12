@@ -168,20 +168,21 @@ bool make_config_for_rate(const uint8_t* peer, uint8_t* out, uint32_t want_hz) {
     // 绝不发多位掩码：早期用 0x14 加 0x0F70 的尝试在约 32 帧后 ABORT。
     //
     // 优先级：框架显式请求（want_hz）且在对方声明+编码器支持范围内 → 用它；
-    // 否则按 48k > 88.2k > 44.1k > 96k 取对方声明的档位（48k 有两份真机有声抓包）。
-    // 192000 等不支持值由 mask_from_rate 返回 0，自然被忽略。
+    // 否则按 rate_from_mask 的顺序取对方声明的最高档（96k > 88.2k > 48k > 44.1k），
+    // 与 rate_from_mask 的多位取值保持一致。192000 等不支持值由 mask_from_rate
+    // 返回 0，自然被忽略。
     uint8_t want_mask = mask_from_rate(want_hz);
     uint8_t rate = 0;
     if (want_mask && (parsed.rate_mask & want_mask)) {
         rate = want_mask;  // 用户显式选的档，耳机也声明了
-    } else if (parsed.rate_mask & kRate48kMask) {
-        rate = kRate48kMask;
-    } else if (parsed.rate_mask & kRate88200Mask) {
-        rate = kRate88200Mask;
-    } else if (parsed.rate_mask & kRate44100Mask) {
-        rate = kRate44100Mask;
     } else if (parsed.rate_mask & kRate96kMask) {
         rate = kRate96kMask;
+    } else if (parsed.rate_mask & kRate88200Mask) {
+        rate = kRate88200Mask;
+    } else if (parsed.rate_mask & kRate48kMask) {
+        rate = kRate48kMask;
+    } else if (parsed.rate_mask & kRate44100Mask) {
+        rate = kRate44100Mask;
     }
     if (!rate) return false;
     // 码率字段宣告的是*掩码*，不是单一码率 —— 参考抓包里耳机通告 0x0160，
