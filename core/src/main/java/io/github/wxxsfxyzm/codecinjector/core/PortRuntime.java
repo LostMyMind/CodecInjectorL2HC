@@ -65,12 +65,10 @@ public final class PortRuntime {
      * framework-side hooks must be installed here. This was the reason the old system_server
      * hook never installed despite correct scope.
      *
-     * Active fix in system_server is OutputRebuildProbe (A2 full cycle). The pre-A2
-     * AudioBrokerRouteFix is kept for rollback but disabled by its own compile-time switch.
+     * Active fix in system_server is OutputRebuildProbe (A2 full cycle).
      */
     public void onSystemServerStarting(XposedModuleInterface.SystemServerStartingParam param) {
         Log.w(TAG, "stage=outfix event=system_server_starting");
-        AudioBrokerRouteFix.install(module, param.getClassLoader());
         OutputRebuildProbe.install(module, param.getClassLoader());
     }
 

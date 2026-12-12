@@ -57,15 +57,6 @@ public final class BluetoothHost {
         codecListeners.add(listener);
     }
 
-    /** Is the current config one of the module's vendor codecs (runtime identity, no whitelist). */
-    private boolean isOurs(BluetoothCodecStatus status) {
-        if (status == null) return false;
-        BluetoothCodecConfig current = status.getCodecConfig();
-        for (CodecInfo codec : codecs) {
-            if (codec.matches(current)) return true;
-        }
-        return false;
-    }
 
     public Object a2dpService() throws ReflectiveOperationException {
         Class<?> adapterClass = Class.forName("com.android.bluetooth.btservice.AdapterService", false,
@@ -271,19 +262,7 @@ public final class BluetoothHost {
                     .intercept(chain -> {
                         BluetoothDevice device = (BluetoothDevice) chain.getArg(0);
                         BluetoothCodecStatus status = (BluetoothCodecStatus) chain.getArg(1);
-                        boolean sameFeeding = chain.getArg(2) instanceof Boolean
-                                && (Boolean) chain.getArg(2);
-                        // Pre-A2 route rewrite (disabled): ROUTE_FIX_STACK_SIDE=false makes
-                        // `mark` always false, so no property writes / ThreadLocal state.
-                        // Kept for rollback only; the effective fix is OutputRebuildProbe.
-                        boolean mark = A2dpRouteFix.ROUTE_FIX_STACK_SIDE && isOurs(status) && !sameFeeding;
-                        if (mark) A2dpRouteFix.markL2hcSwitch();
-                        Object result;
-                        try {
-                            result = chain.proceed();
-                        } finally {
-                            if (mark) A2dpRouteFix.clearL2hcSwitch();
-                        }
+                        Object result = chain.proceed();
                         if (device != null && status != null) {
                             for (CodecListener listener : codecListeners) {
                                 listener.onCodecConfig(device, status);
@@ -291,8 +270,6 @@ public final class BluetoothHost {
                         }
                         return result;
                     });
-            // Grab 1 hook B: disabled (ROUTE_FIX_STACK_SIDE=false), install() no-ops.
-            A2dpRouteFix.install(xposed, classLoader);
             Log.w(TAG, "stage=a2dp_callbacks installed=1");
         } catch (ReflectiveOperationException error) {
             Log.e(TAG, "stage=a2dp_callbacks error=" + error.getClass().getSimpleName());
