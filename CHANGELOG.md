@@ -1,5 +1,49 @@
 # Changelog
 
+## 1.0.5-l2hc-2 (2026-12-12)
+
+A stability release for the L2HC build, focused on the "earbud shows connected but sound comes from
+the phone speaker, or there is no sound at all" failure, on the earbud's L2HC capability not being
+activated correctly, and on making all four sample-rate tiers work. Everything below is
+user-visible.
+
+**Fixes:**
+
+- **Fixed sound coming from the phone speaker, or no sound, while the earbud shows connected.**
+  Huawei earbuds now reliably play through the earbud instead of the phone's speaker; the
+  occasional silence on first connect is fixed as well.
+- **Fixed the earbud's L2HC capability not being activated correctly.** Pairing and connection
+  handling is improved so the capability is activated reliably, including when the earbud reports
+  it late.
+- **Fixed missing audio on some of the four sample-rate tiers.** All four tiers — 44.1, 48, 88.2
+  and 96 kHz — now produce sound. Changing the system "Bluetooth audio sample rate" no longer
+  needs a manual reconnect; the stream switches over on its own.
+- **Fixed the chosen rate being reset after a switch.** Your selected rate used to be occasionally
+  overwritten by the default; it is now remembered across phone restarts and disconnects. On first
+  use it is set automatically to the highest tier the earbud supports.
+- **Fixed the high bitrate tiers being display-only.** 960k and 640k are now real, active audio
+  quality levels rather than options that changed nothing.
+  **Note: some earbuds do not support high bitrates. Forcing them may cause crackling, dropouts or
+  silence. The module offers a force-enable option, but provides no guarantee for any resulting
+  issues — please choose a tier your earbud actually supports.**
+- **Fixed a possible impact on other Bluetooth earbuds.** The module logic is now applied only to
+  earbuds that confirm L2HC support; LDAC / AAC / SBC earbuds behave as before.
+
+**Improvements:**
+
+- **Clearer quality options.** The "L2HC playback quality" labels now match the actual bitrates.
+  Adaptive mode starts from the earbud's highest supported quality, steps down when the link
+  quality drops and steps back up once it recovers.
+
+Upgrade note: no package-name change — you can install over the previous version directly, and
+existing quality/rate settings are migrated automatically.
+
+**One mandatory step after installing: this release adds a new "System Framework" scope, and the
+speaker-fix will not work unless you enable it.** Open LSPosed → Modules → CodecInjector → Scope,
+and check **System Framework / android** in addition to the existing Bluetooth / Settings entries,
+then reboot. Skipping this step will still leave sound coming from the phone speaker even when the
+earbud shows connected.
+
 ## 1.0.5-l2hc (2026-12-09)
 
 Huawei L2HC 2.0 support for the FreeClip 2.
