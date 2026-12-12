@@ -218,9 +218,9 @@ public final class BluetoothHost {
                         BluetoothCodecStatus status = (BluetoothCodecStatus) chain.getArg(1);
                         boolean sameFeeding = chain.getArg(2) instanceof Boolean
                                 && (Boolean) chain.getArg(2);
-                        // Grab 1 hook A: mark an actual switch to one of our codecs before proceed(),
-                        // so the same-device active-device report inside codecConfigUpdated is
-                        // rewritten to the connect path. Cleared in finally on the same thread.
+                        // Pre-A2 route rewrite (disabled): ROUTE_FIX_STACK_SIDE=false makes
+                        // `mark` always false, so no property writes / ThreadLocal state.
+                        // Kept for rollback only; the effective fix is OutputRebuildProbe.
                         boolean mark = A2dpRouteFix.ROUTE_FIX_STACK_SIDE && isOurs(status) && !sameFeeding;
                         if (mark) A2dpRouteFix.markL2hcSwitch();
                         Object result;
@@ -236,7 +236,7 @@ public final class BluetoothHost {
                         }
                         return result;
                     });
-            // Grab 1 hook B: rewrite the previousDevice argument on the marked thread.
+            // Grab 1 hook B: disabled (ROUTE_FIX_STACK_SIDE=false), install() no-ops.
             A2dpRouteFix.install(xposed, classLoader);
             Log.w(TAG, "stage=a2dp_callbacks installed=1");
         } catch (ReflectiveOperationException error) {

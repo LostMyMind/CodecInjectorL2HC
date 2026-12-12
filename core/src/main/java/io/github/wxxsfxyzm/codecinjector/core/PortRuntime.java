@@ -62,11 +62,14 @@ public final class PortRuntime {
     /**
      * libxposed routes system_server through this dedicated callback; onPackageReady's
      * isFirstPackage() is NEVER true there (confirmed in libxposed api-102 javadoc), so all
-     * framework-side hooks must be installed here. This was the reason the system_server
-     * hooks (grab 2 and the phase-1 probe) never installed despite correct scope.
+     * framework-side hooks must be installed here. This was the reason the old system_server
+     * hook never installed despite correct scope.
+     *
+     * Active fix in system_server is OutputRebuildProbe (A2 full cycle). The pre-A2
+     * AudioBrokerRouteFix is kept for rollback but disabled by its own compile-time switch.
      */
     public void onSystemServerStarting(XposedModuleInterface.SystemServerStartingParam param) {
-        Log.w(TAG, "stage=routefix event=system_server_starting");
+        Log.w(TAG, "stage=outfix event=system_server_starting");
         AudioBrokerRouteFix.install(module, param.getClassLoader());
         OutputRebuildProbe.install(module, param.getClassLoader());
     }

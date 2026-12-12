@@ -30,8 +30,16 @@ import java.util.List;
 public final class A2dpRouteFix {
     private static final String TAG = "CodecInjector";
 
-    /** Single-variable switch for grab 1. Flip to false to fully disable (compile-time). */
-    public static final boolean ROUTE_FIX_STACK_SIDE = true;
+    /**
+     * Single-variable switch for grab 1 (compile-time).
+     *
+     * Disabled 2026-12-12: this pre-A2 route rewrite never participated in a successful
+     * closed loop (hookA_hit/hookB_rewrite only during the earlier debugging window,
+     * broker_rewrite never hit). The A2 full-cycle fix in OutputRebuildProbe solves the
+     * same problem independently in system_server. Kept as false for easy rollback;
+     * mark/clear/install all short-circuit when false (no property writes, no hooks).
+     */
+    public static final boolean ROUTE_FIX_STACK_SIDE = false;
 
     private static final ThreadLocal<Boolean> s_l2hcSwitch = new ThreadLocal<>();
 

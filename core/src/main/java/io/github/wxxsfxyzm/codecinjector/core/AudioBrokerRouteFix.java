@@ -24,8 +24,15 @@ import java.lang.reflect.Method;
 public final class AudioBrokerRouteFix {
     private static final String TAG = "CodecInjector";
 
-    /** Single-variable switch for grab 2. Flip to false to fully disable (compile-time). */
-    public static final boolean ROUTE_FIX_SYSTEM_SERVER = true;
+    /**
+     * Single-variable switch for grab 2 (compile-time).
+     *
+     * Disabled 2026-12-12 together with grab 1: this rewrite never hit in a real
+     * successful loop (broker_rewrite=0 across all captures). A2 full-cycle in
+     * OutputRebuildProbe is the effective system_server-side fix. Kept as false
+     * for rollback; install() short-circuits immediately.
+     */
+    public static final boolean ROUTE_FIX_SYSTEM_SERVER = false;
 
     private static final String BROKER = "com.android.server.audio.AudioDeviceBroker";
     private static final String DATA = "com.android.server.audio.AudioDeviceBroker$BtDeviceChangedData";
