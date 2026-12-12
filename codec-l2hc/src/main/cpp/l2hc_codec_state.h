@@ -18,10 +18,13 @@ bool init_codec(void* object);
 bool set_peer_capability(void* object, const uint8_t* peer);
 uint8_t select_codec(void* object, const uint8_t* peer, bool is_capability,
                      uint8_t* selected);
-// 框架没有显式请求速率的连接所用的兜底采样率偏好
-// （对应原作者的 SSC set_uhq_preferred）。显式的
-// 每连接 kUser 请求仍优先于这个。
-void set_rate_preference(bool prefer_96k);
+// 框架没有显式请求速率的连接所用的采样率偏好（Hz）。
+// 0=未设置（Java 首次连接按耳机声明最高档初始化）；
+// 44100/48000/88200/96000=用户设定，跨重连一直沿用。
+// 显式的每连接 kUser 请求仍优先于这个。
+void set_rate_preference(uint32_t hz);
+// 当前持久化的偏好 Hz（0=未设置），供 JNI 回读。
+uint32_t preferred_rate();
 // 对活 codec 对象计算出的期望采样率（Hz）：框架显式的 kUser+8
 // 速率请求（开发者选项采样率下拉，AOSP SAMPLE_RATE 位）优先，
 // 只认编码器支持的 44100/48000/88200/96000；192k 等忽略。

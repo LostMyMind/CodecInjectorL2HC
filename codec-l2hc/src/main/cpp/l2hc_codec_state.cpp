@@ -17,10 +17,10 @@ using namespace port::codec_object;
 
 namespace {
 
-// 框架没有显式请求速率时使用的默认采样率偏好
-// （作用与原作者的 SSC uhq_preferred 相同）。Java 从持久化设置恢复它；
-// 框架每次连接的 kUser 请求始终优先。
-bool prefer_96k = false;
+// 框架没有显式请求速率时使用的采样率偏好（Hz，作用与原作者 SSC uhq_preferred
+// 相同）。0=从未设置（Java 首次连接会按耳机声明的最高档初始化）；
+// 44100/48000/88200/96000=用户设定，一直沿用。框架的每连接 kUser 请求始终优先。
+uint32_t preferred_rate_hz = 0;
 
 // 最近一次协商读到的框架显式速率请求（kUser+8 原值）。
 // Java 层据此判断采样率变化是否来自用户在开发者选项下拉的显式选择：
@@ -126,13 +126,19 @@ uint8_t select_codec(void* object, const uint8_t* peer, bool is_capability,
     return kSuccess;
 }
 
-void set_rate_preference(bool enabled) {
-    __atomic_store_n(&prefer_96k, enabled, __ATOMIC_RELAXED);
+void set_rate_preference(uint32_t hz) {
+    // 只接受编码器支持的 4 档；其它值（含 0 之外的非法值）视为未设置。
+    if (hz != 44100 && hz != 48000 && hz != 88200 && hz != 96000) hz = 0;
+    __atomic_store_n(&preferred_rate_hz, hz, __ATOMIC_RELAXED);
+}
+
+uint32_t preferred_rate() {
+    return __atomic_load_n(&preferred_rate_hz, __ATOMIC_RELAXED);
 }
 
 uint32_t requested_rate_for(const void* object) {
-    // 无显式请求时回落到持久化偏好（旧的 prefer_96k 开关）。
-    uint32_t want_hz = __atomic_load_n(&prefer_96k, __ATOMIC_RELAXED) ? 96000 : 0;
+    // 无显式请求时回落到持久化偏好（Hz；0=未设置，调用方用默认 48k）。
+    uint32_t want_hz = __atomic_load_n(&preferred_rate_hz, __ATOMIC_RELAXED);
     uint32_t requested = 0;
     if (object) {
         requested = get_u32(object, kUser + 8);
