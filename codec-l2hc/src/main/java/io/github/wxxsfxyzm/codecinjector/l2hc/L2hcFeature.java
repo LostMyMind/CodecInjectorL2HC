@@ -63,21 +63,6 @@ public final class L2hcFeature implements CodecFeature {
     // 会变成「第二档 = 192 kbps」，凭空掉一档。一次性重置为自适应（0）：自适应从
     // 掩码里的最高档起步，也就是这副耳机的 320 kbps。
     private static final String PREF_QUALITY_TIER_RESET = "quality_tier_reset";
-    // 是否允许把框架层（Java / AVDTP-profile）的 current codec 切成 L2HC。
-    //
-    // 默认开启：框架层要显示 L2HC，MIUI 的蓝牙设置里也要能选到它。
-    //
-    // 前提是写偏好时必须带上正确的 codecType。之前这里只设了
-    // setExtendedCodecType()，codecType 字段仍是 CODEC_TYPE_DISABLED，
-    // 而 A2dpService.setCodecConfigPreference() 落盘时只取 getCodecType()。
-    // MIUI 于是收到「codec 未启用」，这条链路的 A2DP 输出设备不会上报给
-    // policy（Devices 段里没有带地址的 bt_a2dp_out 条目），播放全部回落
-    // 扬声器，栈也不会建立 AVDTP 源流，vendor 编码器拿不到 PCM。
-    // 修正见 BluetoothHost.codecConfig()。
-    //
-    // 置 false 可退回「框架层不选 L2HC」的保守模式：音频照样走蓝牙，
-    // 但系统里显示的是默认 codec，没有 L2HC 徽标。
-    private static final String PREF_FRAMEWORK_SELECT = "framework_select";
     // 采样率纠偏节流：per-device 冷却时间戳 + 每次连接的最大尝试次数。
     // 耳机长时间断开后 ROM 常以默认 48k 建链（栈无显式请求），偏好却是 96k。
     // 主动写 96k preference 触发重协商把它拉回来；节流避免顽固回落时反复重协商。
@@ -109,11 +94,9 @@ public final class L2hcFeature implements CodecFeature {
         // 它的重连会拆掉健康的 AVDTP 链路，已被证实是 CID 0x0001 / 回落到 AAC
         // 的元凶。
         //
-        // 注意（2026-12-11 修正）：「选中 L2HC」这件事默认**不写框架层偏好**。
-        // 框架层 current codec 变成 L2HC 之后，MIUI 认不出这个 codec，该链路的
-        // A2DP 输出设备就不会被上报给 policy，播放全部回落扬声器、栈也不会建
-        // AVDTP 源流。L2HC 由 native 侧的槽位优先级（1200000）与 CIE 改写负责，
-        // 框架层保持默认即可。详见 PREF_FRAMEWORK_SELECT。
+        // 「选中 L2HC」写框架层偏好（与 main 一致），让 MIUI 设置显示 L2HC。
+        // 写偏好必须用 BluetoothHost.codecConfig()：补齐 codecType、priority 用
+        // 槽位值 1200000，否则 MIUI 认不出 codec / 栈走 offload，会外放或退化 AAC。
         registerAutoSelect(host);
     }
 
@@ -159,12 +142,9 @@ public final class L2hcFeature implements CodecFeature {
                             SharedPreferences currentPrefs = prefs;
                             final boolean rate96 = currentPrefs != null
                                     && currentPrefs.getBoolean(PREF_RATE_96K, false);
-                            final boolean framework = frameworkSelect(currentPrefs);
-                            if (framework) {
-                                // 回退路径（旧行为）：写框架层偏好。已知副作用是
-                                // current codec 变成 L2HC 之后，A2DP 输出设备在
-                                // policy 层失效，播放回落到扬声器。只在排障时开。
-                                if (rate96) {
+                            // 恒写框架层偏好（与 main 一致）：让 MIUI 设置显示 L2HC，
+                            // 且框架 current codec 与 native 链路保持一致。
+                            if (rate96) {
                                 // 持久化偏好是 96 kHz 时显式写入 kUser。否则栈会把
                                 // selectable 的 48|96 掩码当成“无请求”，回落 48 kHz。
                                 BluetoothCodecConfig selected = null;
@@ -177,18 +157,12 @@ public final class L2hcFeature implements CodecFeature {
                                 if (selected == null) throw new IllegalStateException("codec_not_selectable");
                                 host.setCodecConfigPreference(device, BluetoothHost.codecConfig(
                                         selected, BluetoothCodecConfig.SAMPLE_RATE_96000));
-                                } else {
-                                    host.selectCodec(device, CODEC.index);
-                                }
                             } else {
-                                // 默认路径：不动框架层偏好。采样率只交给 native：
-                                // AVDTP 的 CIE 由 native 生成（prefer_96k），框架层
-                                // 不需要重协商，current codec 也就不会变成 L2HC。
-                                L2hcNative.nativeSetRate96k(rate96);
+                                host.selectCodec(device, CODEC.index);
                             }
                             log("stage=l2hc_auto_select addr=" + addr
                                     + " index=" + CODEC.index + " reason=" + reason
-                                    + " framework=" + framework + " rate96=" + rate96);
+                                    + " rate96=" + rate96);
                         } catch (Throwable error) {
                             log("stage=l2hc_auto_select error=" + error);
                         }
@@ -284,13 +258,7 @@ public final class L2hcFeature implements CodecFeature {
                                     BluetoothCodecStatus status) {
         if (status == null) return false;
         try {
-            if (!frameworkSelect(prefs)) {
-                // 默认路径：只把 96 kHz 交给 native。native 侧的 prefer_96k
-                // 决定 SET_CONFIGURATION 的 CIE 取 96 kHz 还是 48 kHz，不需要
-                // 框架层重协商 —— 也就不会把 current codec 变成 L2HC。
-                L2hcNative.nativeSetRate96k(true);
-                return true;
-            }
+            // 恒写框架层偏好（与 main 一致），触发栈重协商到 96 kHz。
             for (BluetoothCodecConfig candidate : status.getCodecsSelectableCapabilities()) {
                 if (!CODEC.matches(candidate)) continue;
                 host.setCodecConfigPreference(device, BluetoothHost.codecConfig(
@@ -301,11 +269,6 @@ public final class L2hcFeature implements CodecFeature {
             log("stage=l2hc_rate force96k_error=" + error);
         }
         return false;
-    }
-
-    /** 是否允许写框架层 codec 偏好。默认开启，理由见 PREF_FRAMEWORK_SELECT。 */
-    private static boolean frameworkSelect(SharedPreferences current) {
-        return current == null || current.getBoolean(PREF_FRAMEWORK_SELECT, true);
     }
 
     private static void registerQuality(BluetoothHost host) {

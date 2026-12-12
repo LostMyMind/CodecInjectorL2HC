@@ -6,6 +6,17 @@
 > **执行状态**：A 级（3 项）、B 级（音调注入链）、C 级（session_probe）已于 13:30 全部清理，
 > `BUILD SUCCESSFUL` 编译通过（native + Java 均重编）。D/E 级与 B1 属行为决策，仍待拍板、未动。
 >
+> **14:05 做法 A：拆掉 framework_select（用户拍板）**：`L2hcFeature.java` 删除 `PREF_FRAMEWORK_SELECT`
+> 常量 + `frameworkSelect()` 方法 + `trySelect`/`force96k` 里的分支，恒走"写框架偏好"路径（与 main 一致）；
+> 保留 `BluetoothHost.codecConfig()`（做法 A 的核心：补 codecType + priority 1200000，不用 main 的裸 Builder）。
+> 现在 L2hcFeature 与 main 的实质差异只剩 codecConfig() + 两个迁移标记。
+>
+> **14:12 做法 A 上机验证（通过）**：装机重启，坏路径指纹 4 次均命中、每次 A2 cycle 介入；
+> framework `mCodecConfig = L2HC / 1200000`（徽标在，恒写偏好生效）；
+> 播放态网易云音乐轨 piid:151 `deviceIds:[180]`（非 [3]）、active device=bt_a2dp、
+> `l2hc_frame_bytes` 持续、用户耳朵正常。`framework=` 日志字段已消失。做法 A 无回归。
+> 快照：`.cache/post_fwremoval_boot.log` / `.cache/post_fwremoval_test.log`。
+>
 > **13:48 上机验证（清理后）**：装机重启，断连重连 3 次，用户耳朵确认正常。
 > 每次坏路径指纹 `Ignore calling startSession` 均命中，A2 随即介入：
 > `outfix unavailable` → `[bluetooth] createAudioPatch` → `set_apm_state state=1 codec=0x7f000000`
