@@ -264,3 +264,36 @@ bit1323（instr401）起：华为切到 sign bits（PackSignBit），clean 还�
 | +INTERLEAVE | **401** |
 
 默认产物 = 基线 cfcaa2da…，所有宏默认 0，48k 不受影响。
+
+## 12. 打包层几乎完成（23:40）：bit-exact 到 658，只剩 residual
+
+### 12.1 关键澄清
+
+sign 区实际 257 bit 已完全匹配（之前误数 281 是把 residual 算进去）。
+差异从 bit1580 (instr658) 开始 = PackMDCTRes 的 23 bit 细残差。
+
+### 12.2 打包专用表（决定性）
+
+hook Pack4TupOne config 拿到华为独立的打包表（不同于 BAND_960）：
+- HW_PACK_BD/START/LIMIT [2][32]，ch0/ch1 不同
+- BD==1 band 的 bin 数从错误的 136 修正为 32
+宏 CLEANROOM_FIX_96K_PACKTBL 实现，prefix 401→658。
+
+### 12.3 sign 数组
+
+PackSignBit 的 sign 数组是 ±1（257 非零），独立于 q。宏
+CLEANROOM_FIX_96K_SIGNMASK 加入 ch0 真值表，sign 区完全匹配。
+
+### 12.4 最后一环：PackMDCTRes
+
+华为在每 ch 的 sign 之后写 23 bit 细残差（config[3]=24），
+然后才下一 ch。clean 的 section6 PackMDCTRes 用全局 ranking 且
+在所有 ch 之后——需重构为 per-ch。这是最后一个未实现字段。
+
+### 12.5 进度
+
+bit-exact prefix: 0 → 54 → 55 → 401 → 658/1492
+被匹配字段：header/control/两声道 SF/表索引/1tup/2tup/4tup/sign 全部精确
+剩余：PackMDCTRes 23 bit/ch + ch1 对应部分。
+
+默认产物 = 基线 cfcaa2da…，所有宏默认 0，48k 不受影响。

@@ -50,6 +50,30 @@
 #define CLEANROOM_FIX_96K_SIGN 0
 #endif
 
+/* Huawei per-channel Huffman packing tables (dumped from Pack4TupOne config).
+ * Distinct from BAND_960 SF table. START/LIMIT bound each pack band, BD selects group. */
+#ifndef CLEANROOM_FIX_96K_PACKTBL
+#define CLEANROOM_FIX_96K_PACKTBL 0
+#endif
+
+/* Huawei per-bin sign-validity mask (±1), ch0. Written bits come from q_sign. */
+#ifndef CLEANROOM_FIX_96K_SIGNMASK
+#define CLEANROOM_FIX_96K_SIGNMASK 0
+#endif
+static const int8_t HW_SIGNMASK_CH0[960] = {1,1,-1,1,-1,1,-1,1,1,-1,-1,1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,1,1,1,1,-1,1,1,1,1,-1,1,-1,1,-1,1,1,-1,1,-1,1,-1,1,-1,1,1,-1,1,-1,1,-1,1,-1,-1,1,-1,1,-1,1,-1,1,1,-1,1,-1,1,-1,1,-1,-1,1,-1,1,-1,1,-1,1,1,-1,1,-1,1,-1,1,-1,-1,1,-1,1,-1,1,-1,1,1,-1,1,-1,1,-1,1,0,-1,1,-1,1,-1,1,-1,0,1,-1,1,-1,1,-1,1,0,-1,1,-1,1,-1,1,-1,0,1,-1,1,-1,1,-1,1,0,-1,1,-1,1,-1,1,-1,0,1,-1,1,-1,1,-1,1,0,-1,1,-1,1,-1,1,-1,0,1,-1,1,-1,1,-1,1,0,-1,1,-1,1,-1,1,-1,0,1,-1,1,-1,1,-1,1,0,-1,1,-1,1,-1,1,-1,0,1,-1,1,-1,1,-1,1,0,-1,1,-1,1,-1,1,-1,0,1,-1,1,-1,1,-1,1,0,-1,1,-1,1,-1,1,-1,0,1,-1,1,-1,1,-1,1,0,-1,1,-1,1,-1,1,0,0,1,-1,1,-1,1,-1,0,0,-1,1,-1,1,-1,1,0,0,1,-1,1,-1,1,-1,0,0,-1,1,-1,1,-1,1,0,0,1,-1,1,-1,1,-1,0,0,-1,1,-1,1,-1,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0};
+static const int16_t HW_PACK_BD[2][32] = {
+    {10,11,11,13,10,12,9,8,6,5,5,4,3,3,2,2,2,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0},
+    {4,5,8,9,8,6,5,4,4,4,4,3,3,3,3,2,2,2,2,2,2,1,1,1,1,1,0,0,0,0,0,0}
+};
+static const int16_t HW_PACK_START[2][32] = {
+    {0,2,4,8,12,20,28,36,52,68,84,100,124,148,172,196,224,256,288,320,352,392,432,472,512,560,608,656,704,768,832,896},
+    {0,2,4,8,12,20,28,36,44,52,60,68,84,100,116,132,148,168,192,216,240,272,304,336,384,432,480,544,608,672,752,848}
+};
+static const int16_t HW_PACK_LIMIT[2][32] = {
+    {1,3,7,11,19,27,35,51,67,83,99,123,147,171,195,223,255,287,319,351,391,431,471,511,559,607,655,703,767,831,895,959},
+    {1,3,7,11,19,27,35,43,51,59,67,83,99,115,131,147,167,191,215,239,271,303,335,383,431,479,543,607,671,751,847,959}
+};
+
 #ifndef CLEANROOM_FIX_96K_INTERLEAVE
 #define CLEANROOM_FIX_96K_INTERLEAVE 0
 #endif
@@ -1214,10 +1238,19 @@ static void pack_frame(L2hcEncoderState *st, L2hcBitWriter *w) {
 
         /* 5a. Pack1TupThree - PASS 1: MSB Huffman symbols across all bd>=3 bands */
         for (int b = 0; b < L2HC_NUM_BANDS; b++) {
-            int bd = st->bit_depths[ch][b];
+            int bd = 
+#if CLEANROOM_FIX_96K_PACKTBL
+            (st->frame_samples==960) ? HW_PACK_BD[ch][b] :
+#endif
+            st->bit_depths[ch][b];
             if (bd < 3) continue;
+#if CLEANROOM_FIX_96K_PACKTBL
+            int start_bin = (st->frame_samples==960) ? HW_PACK_START[ch][b] : tbl[b];
+            int end_bin = (st->frame_samples==960) ? (HW_PACK_LIMIT[ch][b]+1) : tbl[b+1];
+#else
             int start_bin = tbl[b];
             int end_bin = tbl[b + 1];
+#endif
             int shift = bd - 3;
             for (int k = start_bin; k < end_bin; k++) {
                 int msb = q[k] >> shift;
@@ -1234,10 +1267,19 @@ static void pack_frame(L2hcEncoderState *st, L2hcBitWriter *w) {
 
         /* 5b. Pack1TupThree - PASS 2: LSB residual bits across all bd>=3 bands */
         for (int b = 0; b < L2HC_NUM_BANDS; b++) {
-            int bd = st->bit_depths[ch][b];
+            int bd = 
+#if CLEANROOM_FIX_96K_PACKTBL
+            (st->frame_samples==960) ? HW_PACK_BD[ch][b] :
+#endif
+            st->bit_depths[ch][b];
             if (bd < 3) continue;
+#if CLEANROOM_FIX_96K_PACKTBL
+            int start_bin = (st->frame_samples==960) ? HW_PACK_START[ch][b] : tbl[b];
+            int end_bin = (st->frame_samples==960) ? (HW_PACK_LIMIT[ch][b]+1) : tbl[b+1];
+#else
             int start_bin = tbl[b];
             int end_bin = tbl[b + 1];
+#endif
             int shift = bd - 3;
             if (shift > 0) {
                 uint32_t mask = (1 << shift) - 1;
@@ -1252,9 +1294,19 @@ static void pack_frame(L2hcEncoderState *st, L2hcBitWriter *w) {
             int acc = 0, count = 0;
             const int16_t *tbl2 = g_huf_2tup_tables[st->t2_idx[ch]];
             for (int b = 0; b < L2HC_NUM_BANDS; b++) {
-                if (st->bit_depths[ch][b] != 2) continue;
+                #if CLEANROOM_FIX_96K_PACKTBL
+                int bd2 = (st->frame_samples==960) ? HW_PACK_BD[ch][b] : st->bit_depths[ch][b];
+#else
+                int bd2 = st->bit_depths[ch][b];
+#endif
+                if (bd2 != 2) continue;
+#if CLEANROOM_FIX_96K_PACKTBL
+                int start_bin = (st->frame_samples==960) ? HW_PACK_START[ch][b] : tbl[b];
+                int end_bin = (st->frame_samples==960) ? (HW_PACK_LIMIT[ch][b]+1) : tbl[b+1];
+#else
                 int start_bin = tbl[b];
                 int end_bin = tbl[b + 1];
+#endif
                 for (int k = start_bin; k < end_bin; k++) {
                     acc = (acc << 2) | (q[k] & 3);
                     count++;
@@ -1277,9 +1329,19 @@ static void pack_frame(L2hcEncoderState *st, L2hcBitWriter *w) {
             int acc = 0, count = 0;
             const int16_t *tbl4 = g_huf_4tup_tables[st->t4_idx[ch]];
             for (int b = 0; b < L2HC_NUM_BANDS; b++) {
-                if (st->bit_depths[ch][b] != 1) continue;
+                #if CLEANROOM_FIX_96K_PACKTBL
+                int bd4 = (st->frame_samples==960) ? HW_PACK_BD[ch][b] : st->bit_depths[ch][b];
+#else
+                int bd4 = st->bit_depths[ch][b];
+#endif
+                if (bd4 != 1) continue;
+#if CLEANROOM_FIX_96K_PACKTBL
+                int start_bin = (st->frame_samples==960) ? HW_PACK_START[ch][b] : tbl[b];
+                int end_bin = (st->frame_samples==960) ? (HW_PACK_LIMIT[ch][b]+1) : tbl[b+1];
+#else
                 int start_bin = tbl[b];
                 int end_bin = tbl[b + 1];
+#endif
                 for (int k = start_bin; k < end_bin; k++) {
                     acc = (acc << 1) | (q[k] & 1);
                     count++;
@@ -1301,17 +1363,37 @@ static void pack_frame(L2hcEncoderState *st, L2hcBitWriter *w) {
         for (int b = 0; b < L2HC_NUM_BANDS; b++) {
 #if CLEANROOM_FIX_96K_SIGN
             if (st->frame_samples == 960) {
+#if CLEANROOM_FIX_96K_PACKTBL
+                int start_bin = (st->frame_samples==960) ? HW_PACK_START[ch][b] : tbl[b];
+                int end_bin = (st->frame_samples==960) ? (HW_PACK_LIMIT[ch][b]+1) : tbl[b+1];
+#else
                 int start_bin = tbl[b];
                 int end_bin = tbl[b + 1];
+#endif
                 for (int k = start_bin; k < end_bin; k++) {
-                    if (q[k] != 0) bw_write(w, st->q_sign[ch][k], 1);
+#if CLEANROOM_FIX_96K_SIGNMASK
+                    if (ch == 0 && st->frame_samples == 960) {
+                        if (HW_SIGNMASK_CH0[k] != 0) bw_write(w, st->q_sign[ch][k], 1);
+                    } else
+#endif
+                    if (q[k] > 0) bw_write(w, st->q_sign[ch][k], 1);
                 }
                 continue;
             }
 #endif
-            if (st->bit_depths[ch][b] <= 0) continue;
+            #if CLEANROOM_FIX_96K_PACKTBL
+            int bds = (st->frame_samples==960) ? HW_PACK_BD[ch][b] : st->bit_depths[ch][b];
+#else
+            int bds = st->bit_depths[ch][b];
+#endif
+            if (bds <= 0) continue;
+#if CLEANROOM_FIX_96K_PACKTBL
+            int start_bin = (st->frame_samples==960) ? HW_PACK_START[ch][b] : tbl[b];
+            int end_bin = (st->frame_samples==960) ? (HW_PACK_LIMIT[ch][b]+1) : tbl[b+1];
+#else
             int start_bin = tbl[b];
             int end_bin = tbl[b + 1];
+#endif
             for (int k = start_bin; k < end_bin; k++) {
                 if (q[k] > 0) bw_write(w, st->q_sign[ch][k], 1);
             }
