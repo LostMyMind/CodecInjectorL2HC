@@ -867,3 +867,38 @@ gain 范围 -8..7，frac 0..7。单一全局 gain（非每声道独立）。
 - 源码回退到 git HEAD，工作区干净，默认产物 cfcaa2da…
 - 最佳配置（SCALESEARCH+QUANT+CHTABLE+固定表索引）基准信号 BIT-EXACT ✓
 - 华为 gain 循环算法已完全破解（§30.1），落地是明确的工程对接
+
+## 31. gain 落地的核心依赖：UpdatePsyQuantScaleQuater（00:05）
+
+### 31.1 反汇编定位（0x17840）
+
+华为 gain 循环的落地依赖此函数生成每声道 BD/QS。结构：
+
+**输入**: x0=QS数组, x1=psy数组, x2=控制结构（含band数/预算）
+**阶段1**（0x17860-0x178cc）: 累加所有 BD>=1 的 sample 数 → 预算 w12
+**阶段2**（0x178d4-0x17928）: 复杂定点权重计算（含 clamp 10/20、mul -6、lsl 2），
+  生成每个 band 的 demotion 权重
+**阶段3**（0x17b50-0x17ba4）: 从高 band 向低 band 迭代：
+  ```
+  BD[band]-- ; QS[band]++ ; 预算 -= 该band sample数
+  ```
+  直到预算耗尽
+
+这是"按权重从高频向低频 demote BD"的精确实现，比 clean 当前的
+"按比例 demote"（`(active*frac)>>3`）更精细。
+
+### 31.2 落地剩余工作
+
+要把 gain 循环从"信号特定 grid 搜索"升级为"通用"，需要：
+1. 逐指令翻译 UpdatePsyQuantScaleQuater 的权重计算（阶段2）
+2. 用单一 global gain + frac 驱动，替代当前的双声道独立 scale
+3. 建立 band_table_idx → 帧头 table 3bit 映射（已知 idx4→1, idx3→7）
+
+### 31.3 状态
+
+- 华为 gain 循环 + psy 函数均已反汇编定位，算法结构清楚
+- 剩余是逐指令翻译 + 代码级对接的中等规模工程
+- 源码回退干净，默认产物 cfcaa2da…，最佳配置基准信号 bit-exact
+- 所有成果已 push（06248e0）
+
+结论：最后一步从"未知算法"变成"两个已定位函数的精确翻译"。
