@@ -1167,7 +1167,7 @@ static void pack_frame(L2hcEncoderState *st, L2hcBitWriter *w) {
                 st->bit_depths[ch][b] = HW_BD_EXACT[ch][b];
 #if CLEANROOM_FIX_96K_TABIDX
         st->t4_idx[0]=0; st->t2_idx[0]=0; st->t1_idx[0]=1;
-        st->t4_idx[1]=0; st->t2_idx[1]=0; st->t1_idx[1]=1;
+        st->t4_idx[1]=0; st->t2_idx[1]=0; st->t1_idx[1]=3;
 #endif
     }
 #endif

@@ -318,3 +318,24 @@ instr731 起（ch1 SF 尾部/表索引/打包区），ch1 的 SF 数组已解析
 与华为相同，但后续码字不同——可能 ch1 残差/打包用不同参数。
 
 所有宏默认 0，产品产物 = 基线 cfcaa2da…。
+
+## 14. 接近完成（00:00）：prefix 933/1492（1448 逐条精确）
+
+### 14.1 本轮修正
+
+- ch1 表索引 t1_idx=3（不是1）——这是 key，prefix 731→933
+- 启用 SFTABLE=1 + ch1 尾部修正
+- ch1 control 独立写（gain=0x14）、residual 24bit
+
+### 14.2 结果
+
+bit-exact prefix 731 → 933；1448/1492 逐条指令精确匹配（97%）。
+ch0 全部 + ch1 的 control/SF/表索引/1tup-MSB/2tup/4tup 完全匹配。
+华为 md5=8e852ec3，当前=3adcd440。
+
+### 14.3 剩余差异（instr933 起，约559条）
+
+华为写 5bit 直接值（1/5），clean 写 4bit Huffman（b/4,8/4）——
+ch1 的 1tup MSB/LSB PASS 切换点不同。属打包层最后细节。
+
+所有宏默认 0，产品产物 = 基线 cfcaa2da…。
