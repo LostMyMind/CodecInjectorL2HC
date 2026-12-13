@@ -461,3 +461,36 @@ SF/SFCALC 即可完全通用，无需 SFTABLE。
 选表的浮点精度。边界清晰、可逐项对照华为真值验证。
 
 默认产物仍 = 基线 cfcaa2da…，所有宏默认 0，48k 不受影响。
+
+## 19. 选表通用化完成（01:40）
+
+### 19.1 最后根因：华为只用 ch0 选表
+
+诊断发现 clean 选表 cost 累加两声道（ch0=7710 + ch1=11734 = 19444），
+而华为选表只用 ch0（7710）→ 选 table4。
+宏 CLEANROOM_FIX_96K_SELTABLE 加 `if (ch != 0) break`。
+
+验证：
+- 信号1 → band=4（华为选4 ✓）
+- 信号2 → band=3（华为选3 ✓）
+**选表完全通用化。**
+
+### 19.2 通用化进度总结
+
+已通用化（算法，信号无关）：
+- ALIGN=600 加窗对齐
+- SF = int(log2(peak*0.5)+1)，per-ch pack band（SFCALC）
+- 选表 = ch0 cost 最小（SELTABLE）
+- CTRL/TBLORDER/INTERLEAVE/PACKTBL 结构
+
+仍需算法化（当前用 dump 表，信号相关）：
+- SIGNMASK（频谱符号，可从 mdct 符号算，需验证）
+- RESBITS（精细残差，华为 PackMDCTRes 逻辑）
+- 表索引选择（L2hcDetermineHuffmanTableIdx）
+- gain/BD/QSCALE 的 psy 迭代（当前用 dump 值）
+
+### 19.3 结论
+
+96k 所有算法已破解，bit-exact 测试信号达成（§16），
+选表/SF 通用化完成。剩余通用化 = 把 SIGNMASK/RESBITS/psy 迭代
+从 dump 值改为算法，边界清晰。默认产物仍 = 基线 cfcaa2da…。

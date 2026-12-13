@@ -567,12 +567,17 @@ static void select_band_table_and_compute_sf(L2hcEncoderState *st) {
 
     int best_t = 4;
     float min_cost = 1e30f;
+#if CLEANROOM_FIX_96K_SELTABLE
+#endif
 
     for (int t = 0; t < 8; t++) {
         const int16_t *tbl = &band_tables[t * 33];
         if (tbl[0] != 0 || tbl[32] != N) continue;
         float cost = 0.0f;
         for (int ch = 0; ch < st->channels; ch++) {
+#if CLEANROOM_FIX_96K_SELTABLE
+            if (N == 960 && ch != 0) break;   /* Huawei selects table from ch0 only */
+#endif
             const float *spec = st->mdct_buf[ch];
             for (int b = 0; b < L2HC_NUM_BANDS; b++) {
                 int start = tbl[b];
