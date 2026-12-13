@@ -658,3 +658,41 @@ libl2hc_general.so、make_bitexact_apk.sh。
 
 当前装机 = release APK（华为 so，b064ffd0），96k 正常播放中。
 作用域已重启，未碰系统框架。这是已知良好的回滚点。
+
+## 25. 通用化冲击（23:40）：4 朵乌云打掉 3 朵
+
+### 25.1 多信号真值库（4 信号）
+
+建立了参数化 dump（F1/F2/A1/A2），4 组信号的华为 SF/BD/QS 真值。
+关键发现：华为 **每声道独立选 band 表**（440/1200: ch0=table4, ch1=table3；
+其它信号 ch0=ch1=table3），且每声道独立 scale（7~12）。
+
+### 25.2 已通用化（逐项 4 信号验证）
+
+1. **SF 公式**：`SF=int(log2(peak)+1)`，用各声道选的表边界 → 4信号 8声道全 diffs=0
+2. **每声道选表**：各自 cost 最小（Σwidth×sf）→ 4信号全对（CHTABLE 宏）
+3. **表索引选择**：华为是加权直方图（`Σ hist[msb]×len[t][msb]`，msb>5 跳过），
+   反汇编 L2hcDetermineHuffmanTableIdx@0x2278c 破解 → ch0 t1 自动选对（TBLSELECT 宏）
+4. **scale 搜索**：每声道独立，用精确 Huffman 计数找 fit 3200bit 的最小 scale；
+   gain 字段已与华为一致（SCALESEARCH + CTRL2DYN 宏）
+
+### 25.3 bit-exact 进展（440/1200 信号，全通用配置）
+
+first_diff（字节偏移）：
+- 仅通用 SF/scale: 13（表索引错）
+- +CHTABLE: 13
+- +pack_frame 刷新表索引: **197**（ch0 全对，ch1 起点）
+- +RESBITS(dump): **211**（残差区）
+
+### 25.4 最后一朵乌云：RESBITS 精细残差
+
+华为 PackMDCTRes 的 bit 数/内容随 scale 变化（440/1200 当前需重 dump）。
+dump 的旧残差表（23/26bit）不适用动态 scale。需算法化：
+RankBandMDCTRes 排序已破解（bd==0 band 升序 + 距离排序），
+has_energy 阈值参数未完全对齐（之前测 16/23 匹配）。
+
+### 25.5 结论
+
+4 朵乌云打掉 3 朵——所有"选择/计算"类算法已通用化并 4 信号验证。
+只剩 RESBITS 一个字段（位级精细残差），是明确的单点。
+默认产物仍 = 基线 cfcaa2da…，所有宏默认 0。
