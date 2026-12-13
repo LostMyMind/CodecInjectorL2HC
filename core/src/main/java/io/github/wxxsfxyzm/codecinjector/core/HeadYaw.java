@@ -8,18 +8,20 @@ import java.util.ArrayDeque;
  * pose is q * conj(ref); its twist about world Z is the head heading, independent of how the sensor
  * is mounted, without pitch/roll leaking into it.
  * <p>
- * Recentering follows AOSP's head tracking processor in world-relative mode
- * (frameworks/av/media/libheadtracking: StillnessDetector, PoseBias, PoseRateLimiter, with the
- * parameters of SpatializerPoseController), for the yaw:
+ * Recentering is adaptive, after Apple's "bleed to zero" centering (US 12,219,344), with the head
+ * as the only reference (no source device motion):
  * <ul>
- *   <li>The head is still when every orientation of the last {@link #STILL_WINDOW_NS} is within
- *       {@link #STILL_THRESHOLD} of the latest one (full 3D: nodding counts as movement); after a
- *       movement it cannot be still before a whole window has passed.</li>
- *   <li>When it is still, the current heading becomes forward (the bias), and stillness detection
- *       starts over.</li>
- *   <li>The output then moves to the new target at most {@link #MAX_SPEED}, and follows the head
- *       directly again once it has caught up. While it is moving, {@link #tick} advances it between
- *       samples.</li>
+ *   <li>The head has <em>settled</em> when its average heading over the first and the second half
+ *       of the last {@link #SETTLE_WINDOW_NS} differ by less than {@link #SETTLE_DRIFT}. A still
+ *       head settles, and so does one moving around a direction (looking around, shaking it on one
+ *       side): what counts is that the average stays put, not that the head does.</li>
+ *   <li>While settled, forward (the bias) bleeds toward that average, at a rate that grows with
+ *       the remaining offset ({@link #rate}): small offsets slowly, so that a slight tilt is not
+ *       pulled away, large ones quickly.</li>
+ *   <li>A heading more than {@link #TURN_EXIT} from the settled average is a new head turn: the
+ *       bleed stops at once, until the head settles again.</li>
+ *   <li>The head itself is always tracked directly; only forward moves. {@link #tick} advances the
+ *       bleed between samples.</li>
  * </ul>
  * Output: positive yaw = head turned left (AOSP convention).
  * <p>
@@ -43,22 +45,27 @@ import java.util.ArrayDeque;
  * reference.
  */
 public final class HeadYaw {
-    /** AOSP kAutoRecenterWindowDuration. */
-    static final long STILL_WINDOW_NS = 6_000_000_000L;
-    /** AOSP kAutoRecenterRotationThreshold. */
-    static final double STILL_THRESHOLD = Math.toRadians(10.5);
-    /** AOSP kMaxRotationalVelocity (rad/s). */
-    static final double MAX_SPEED = 0.8;
-
-    private static final double COS_HALF_THRESHOLD = Math.cos(STILL_THRESHOLD / 2);
+    /** The averages of the two halves of this window are compared. */
+    static final long SETTLE_WINDOW_NS = 2_000_000_000L;
+    /** Largest difference between the two half-window averages of a settled head. */
+    static final double SETTLE_DRIFT = Math.toRadians(6);
+    /** A heading this far from the settled average is a new head turn: the bleed stops. */
+    static final double TURN_EXIT = Math.toRadians(25);
+    /** Bleed rate: {@link #SLOW_RATE} up to {@link #SMALL_OFFSET}, linear up to the fast rate. */
+    static final double SMALL_OFFSET = Math.toRadians(5);
+    static final double LARGE_OFFSET = Math.toRadians(45);
+    static final double SLOW_RATE = Math.toRadians(4);
+    static final double FAST_RATE = Math.toRadians(60);
 
     private static final class Sample {
         final long nanos;
-        final double[] q;
+        final double heading;
+        final double elevation;
 
-        Sample(long nanos, double[] q) {
+        Sample(long nanos, double heading, double elevation) {
             this.nanos = nanos;
-            this.q = q;
+            this.heading = heading;
+            this.elevation = elevation;
         }
     }
 
@@ -69,20 +76,22 @@ public final class HeadYaw {
     private double pitchBias;
     private Boolean role;
     private double[] reference;
-    // Stillness detector.
+    // Recent headings (and elevations), each holding until the next one.
     private final ArrayDeque<Sample> window = new ArrayDeque<>();
-    private boolean windowFull;
-    private long suppressUntil;
-    private boolean suppressed;
-    // Pose bias: the heading (and elevation) taken as forward.
+    // Forward: the heading (and, with body axes, elevation) taken as straight ahead.
     private double bias;
-    // Rate limiter.
-    private double target;
+    // The settled average forward bleeds toward, while settled.
+    private boolean settled;
+    private double settledHeading;
+    private double settledElevation;
+    // The latest sample, kept for ticks.
+    private double heading;
+    private double elevation;
+    private double sign;
+    private boolean bodyMode;
     private double output;
-    private double pitchTarget;
     private double pitchOutput;
     private long outputNanos;
-    private boolean limiting;
     private boolean started;
 
     /**
@@ -114,15 +123,15 @@ public final class HeadYaw {
     public void reset() {
         role = null;
         reference = null;
-        resetStillness();
+        window.clear();
         bias = 0;
         pitchBias = 0;
-        target = 0;
+        settled = false;
+        heading = 0;
+        elevation = 0;
         output = 0;
-        pitchTarget = 0;
         pitchOutput = 0;
         outputNanos = 0;
-        limiting = false;
         started = false;
     }
 
@@ -158,29 +167,28 @@ public final class HeadYaw {
             sign = 1;
         }
 
-        window.addLast(new Sample(nanos, q));
-        if (still(nanos)) {
-            // Recenter: this heading is forward now; glide there.
-            bias = heading;
-            if (body != null) pitchBias = elevation;
-            resetStillness();
-            limiting = true;
-            // The glide starts now, not at the previous sample (which can be a second ago).
-            outputNanos = nanos;
-        }
-        target = sign * wrap(heading - bias);
-        pitchTarget = body != null ? wrap(elevation - pitchBias) : elevation;
-        return advance(nanos);
+        this.heading = heading;
+        this.elevation = elevation;
+        this.sign = sign;
+        this.bodyMode = body != null;
+        // Bleed up to this sample at the previous settled state, then decide anew.
+        bleed(nanos);
+        window.addLast(new Sample(nanos, heading, elevation));
+        settle(nanos);
+        return present();
     }
 
-    /** Advances a glide in progress to {@code nanos} without a new sample. */
+    /** Advances the bleed to {@code nanos} without a new sample. */
     public double tick(long nanos) {
-        return started ? advance(nanos) : output;
+        if (!started) return output;
+        bleed(nanos);
+        return present();
     }
 
-    /** Whether the output is still gliding to its target (call {@link #tick} until it is not). */
+    /** Whether forward is still moving (call {@link #tick} until it is not). */
     public boolean gliding() {
-        return limiting;
+        return settled && (Math.abs(wrap(settledHeading - bias)) > CAUGHT_UP
+                || (bodyMode && Math.abs(settledElevation - pitchBias) > CAUGHT_UP));
     }
 
     public double yaw() {
@@ -192,28 +200,91 @@ public final class HeadYaw {
         return pitchOutput;
     }
 
-    private double advance(long nanos) {
+    private static final double CAUGHT_UP = Math.toRadians(0.05);
+
+    /** The head relative to forward. */
+    private double present() {
+        output = sign * wrap(heading - bias);
+        pitchOutput = bodyMode ? wrap(elevation - pitchBias) : elevation;
+        return output;
+    }
+
+    /** Bleed rate for the remaining offset (radians per second). */
+    static double rate(double offset) {
+        double a = Math.abs(offset);
+        if (a <= SMALL_OFFSET) return SLOW_RATE;
+        if (a >= LARGE_OFFSET) return FAST_RATE;
+        return SLOW_RATE + (FAST_RATE - SLOW_RATE) * (a - SMALL_OFFSET) / (LARGE_OFFSET - SMALL_OFFSET);
+    }
+
+    /** Moves forward toward the settled average, for the time since the last bleed. */
+    private void bleed(long nanos) {
         double dt = Math.max(0, (nanos - outputNanos) / 1e9);
         outputNanos = Math.max(outputNanos, nanos);
-        if (!limiting) {
-            output = target;
-            pitchOutput = pitchTarget;
-            return output;
+        if (!settled || dt == 0) return;
+        bias = step(bias, settledHeading, dt, true);
+        if (bodyMode) pitchBias = step(pitchBias, settledElevation, dt, false);
+    }
+
+    private static double step(double from, double to, double dt, boolean circular) {
+        double diff = circular ? wrap(to - from) : to - from;
+        double move = rate(diff) * dt;
+        if (Math.abs(diff) <= move) return to;
+        double next = from + Math.copySign(move, diff);
+        return circular ? wrap(next) : next;
+    }
+
+    /**
+     * Decides from the recent headings whether the head has settled, and where. A heading far from
+     * the settled average stops the bleed at once.
+     */
+    private void settle(long nanos) {
+        long start = nanos - SETTLE_WINDOW_NS;
+        // Keep the newest sample at or before the window start: it holds into the window.
+        while (window.size() > 1) {
+            java.util.Iterator<Sample> it = window.iterator();
+            it.next();
+            if (it.next().nanos <= start) window.removeFirst(); else break;
         }
-        // One angular speed limit for the whole rotation, as AOSP's PoseRateLimiter.
-        double step = MAX_SPEED * dt;
-        double diff = wrap(target - output);
-        double pitchDiff = pitchTarget - pitchOutput;
-        double distance = Math.sqrt(diff * diff + pitchDiff * pitchDiff);
-        if (distance <= step) {
-            output = target;
-            pitchOutput = pitchTarget;
-            limiting = false;
-        } else {
-            output = wrap(output + diff * step / distance);
-            pitchOutput += pitchDiff * step / distance;
+        if (settled && Math.abs(wrap(heading - settledHeading)) > TURN_EXIT) settled = false;
+        if (window.peekFirst().nanos > start) return;  // not a whole window of history yet
+        long middle = nanos - SETTLE_WINDOW_NS / 2;
+        double[] first = average(start, middle);
+        double[] second = average(middle, nanos);
+        if (Math.abs(first[0] - second[0]) >= SETTLE_DRIFT) {
+            settled = false;
+            return;
         }
-        return output;
+        double[] all = average(start, nanos);
+        if (Math.abs(wrap(heading - all[0])) > TURN_EXIT) {
+            settled = false;
+            return;
+        }
+        settled = true;
+        settledHeading = wrap(all[0]);
+        settledElevation = all[1];
+    }
+
+    /**
+     * Time-weighted average heading (unwrapped around the latest one) and elevation over
+     * [{@code from}, {@code to}], each sample holding until the next.
+     */
+    private double[] average(long from, long to) {
+        double sumHeading = 0;
+        double sumElevation = 0;
+        double total = 0;
+        Sample[] samples = window.toArray(new Sample[0]);
+        for (int i = 0; i < samples.length; i++) {
+            long begin = Math.max(from, samples[i].nanos);
+            long end = Math.min(to, i + 1 < samples.length ? samples[i + 1].nanos : to);
+            if (end <= begin) continue;
+            double weight = end - begin;
+            sumHeading += weight * (heading + wrap(samples[i].heading - heading));
+            sumElevation += weight * samples[i].elevation;
+            total += weight;
+        }
+        if (total == 0) return new double[] {heading, elevation};
+        return new double[] {sumHeading / total, sumElevation / total};
     }
 
     private static double[] multiply(double[] a, double[] b) {
@@ -239,54 +310,6 @@ public final class HeadYaw {
         double vz = 2 * (x * z - w * y) * forward[0] + 2 * (y * z + w * x) * forward[1]
                 + (1 - 2 * (x * x + y * y)) * forward[2];
         return Math.asin(Math.max(-1, Math.min(1, vz)));
-    }
-
-    // ---- AOSP StillnessDetector (default value false)
-
-    private void resetStillness() {
-        window.clear();
-        windowFull = false;
-        suppressed = false;
-    }
-
-    private boolean still(long nanos) {
-        discardOld(nanos);
-        boolean moved = false;
-        Sample latest = window.peekLast();
-        if (latest != null) {
-            // Newest to oldest: the most recent sample away from the latest one sets the deadline.
-            java.util.Iterator<Sample> it = window.descendingIterator();
-            it.next();
-            while (it.hasNext()) {
-                Sample sample = it.next();
-                if (!near(sample.q, latest.q)) {
-                    long deadline = sample.nanos + STILL_WINDOW_NS;
-                    if (!suppressed || suppressUntil < deadline) {
-                        suppressUntil = deadline;
-                        suppressed = true;
-                    }
-                    moved = true;
-                    break;
-                }
-            }
-        }
-        if (!windowFull) return false;
-        if (suppressed) return false;
-        return !moved;
-    }
-
-    private void discardOld(long nanos) {
-        long start = nanos - STILL_WINDOW_NS;
-        while (!window.isEmpty() && window.peekFirst().nanos <= start) {
-            windowFull = true;
-            window.removeFirst();
-        }
-        if (suppressed && suppressUntil <= nanos) suppressed = false;
-    }
-
-    private static boolean near(double[] a, double[] b) {
-        double dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
-        return Math.abs(dot) >= COS_HALF_THRESHOLD;
     }
 
     private static double wrap(double a) {

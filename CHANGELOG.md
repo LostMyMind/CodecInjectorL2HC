@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Head tracking recenters adaptively** (Galaxy Buds and AirPods), after Apple's "bleed to zero"
+  centering instead of AOSP's fixed 6 s of stillness:
+  - forward follows once the head's average direction has stayed put for 2 s, whether the head
+    is still or moving around one direction (looking around, shaking it on one side);
+  - it glides there at a rate that grows with the offset: slowly for small offsets, so slight
+    tilts are not pulled away, quickly for large ones (up to 60 degrees per second);
+  - a new head turn stops the glide at once; the head itself is always tracked directly.
+
 ## 1.0.6 (2026-12-14)
 
 **HyperOS' own Spatializer on CodecInjector's codecs**, with the optional `spatializer-zn` KernelSU
