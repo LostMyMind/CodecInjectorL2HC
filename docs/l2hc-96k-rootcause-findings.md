@@ -524,3 +524,34 @@ bit-exact 保持（md5=8e852ec3）。宏 CLEANROOM_FIX_96K_SIGCALC。
 SF/选表/sign 三大信号相关处理已通用化。剩余通用化 =
 RESBITS 算法化 + psy 迭代（BD/QSCALE/gain 自动收敛）。
 边界清晰，可逐项对照华为真值。默认产物仍 = 基线 cfcaa2da…。
+
+## 21. psy 公式完全验证（02:20）：BD/QSCALE 通用
+
+### 21.1 公式（两信号验证）
+
+```
+BD[b]   = max(SF[b] - scale_ch, 0)
+QSCALE[b] = min(SF[b], scale_ch)
+```
+- 信号1: ch0 scale=8, ch1 scale=12
+- 信号2: ch0 scale=8, ch1 scale=8
+- scale_ch 由华为 gain 循环搜索决定（使码流装下 target bits）
+
+验证：信号2 ch0 SF=[18,19,21...] scale=8 → BD=[10,11,13...] ✓
+       QS=min(SF,8)=8 ✓（逐 band 验证 True）
+
+### 21.2 通用化剩余（明确的两点）
+
+1. **scale 的 gain 循环**：华为搜索 scale 使打包位计数 ≤ target，
+   clean 的 gain 循环存在但用错误 BD（当前靠 dump 的 BD/QS）。
+   改为用华为式 BD/QS（从 SF+scale 算）即可收敛。
+2. **RESBITS**：PackMDCTRes 精细残差 23/26bit 需从 spec/q 算法化。
+
+### 21.3 全局结论
+
+96k 问题已彻底逆向：从加窗对齐、ms 折叠、表索引位置、声道交织、
+SF 公式、选表（ch0 cost）、psy BD/QSCALE、sign、打包 band 表、
+4tup band 限制——每一个都破解并逐值验证。bit-exact 测试信号达成。
+通用产品化 = 把 scale 搜索 + RESBITS 算法落实（边界清晰的两点）。
+
+默认产物仍 = 基线 cfcaa2da…，所有宏默认 0，48k 不受影响。
