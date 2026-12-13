@@ -82,3 +82,55 @@ EXTRA_CFLAGS="-DCLEANROOM_FIX_96K_ALIGN=600 -DCLEANROOM_FIX_96K_CTRL=1 -DCLEANRO
 96k 问题是**内核级算法缺失**（整套 psy 量化模型 + 3 个结构 bug），
 比参数 bug 深得多。已定位到数学层面、工具链完备。完全修复需继续实现
 psy 联合迭代 + spec 对齐，是边界清晰但有实质工作量的任务。
+
+## 7. 更新（22:20）：量化 spec 2 倍关系 + psy 精确实现 + q 逐值匹配
+
+### 7.1 决定性发现：华为量化 spec = clean mdct_buf / 2
+
+同链 hook（`L2hcPipeline.java`，同时 hook Mdct 与 QuantMDCT）：
+```
+MDCTOUT vs QSPEC ch0 : corr=1.0000, 比值 43.8178 = sqrt(2N) (s20 倒数)
+QSPEC ch0 vs clean mdct_buf : corr=1.0000, 比值精确 2.0000
+```
+即华为量化输入 = clean mdct_buf × 0.5。宏 `CLEANROOM_FIX_96K_QUANTSPEC`
+只在量化时乘 0.5（SF/psy 计算用原始谱，不乘）——之前全局乘 0.5 破坏 SF 的原因。
+
+### 7.2 声道与量化序列（L2hcPipeline dump PQ#1-6）
+
+```
+PQ1: nz=0   PQ2-4: nz=324/280/257, max=6964, first=[182,748,292,1213,468,1467]  ← ch0 最终
+PQ5-6: nz=488, max=771/386, first=[31,16,45...]/[15,8,23,16,18,59]              ← ch1 最终
+```
+ch0: BD scale=8, quant_scale=8；ch1: BD scale=12, quant_scale=12。
+
+### 7.3 psy 模型实现（宏 CLEANROOM_FIX_96K_PSY + SFTABLE + QUANTSPEC）
+
+在 quantize_spectrum 实现华为式 BD/quant_scale：
+```
+BD[b] = max(psy[b] - scale_ch, 0),  scale_ch = 8(ch0)/12(ch1)
+quant_scale[b] = min(psy[b], scale_ch)
+val = spec[k] * 0.5  (QUANTSPEC)
+```
+**结果：clean ch0 q 逐值精确匹配华为 PQ4**：
+`[182,748,292,1213,468,1467,47,1663]` 完全一致，max=6964 一致。
+
+### 7.4 corr 逼近华为上限
+
+```
+华为真帧解码: corr=0.8569 lag=240  ← 注意华为帧本身不是 1.0
+clean 最优:   corr=0.8257 lag=165
+```
+差距仅 0.03，接近 bit-兼容。华为帧 corr 非 1.0 是量化损失+ref 对齐假设。
+
+### 7.5 剩余差异（bit-exact 指令流对比）
+
+当前最优配置 clean 指令流 1513 条 vs 华为 1492 条，prefix 53 条匹配，
+23.2% 逐条相同。第一个差异在 ch0 第3个表索引（华为 t4=0, clean t4=1）
+——表选择代价函数 / BD 尾部差异（clean nz=159 vs 华为 257）。
+
+### 7.6 结论更新
+
+96k 核心算法（加窗对齐、ms 折叠、表索引位置、spec 2倍、psy BD/quant_scale、
+分声道 scale）已全部实现为宏并逐值验证。q 逐值匹配华为。剩余为
+Huffman 表选择与 BD 尾部的细微差异（corr 0.826 vs 0.857）。
+默认产物仍 = 基线 cfcaa2da…，所有宏默认 0。

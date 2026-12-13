@@ -96,6 +96,12 @@
 #ifndef CLEANROOM_FIX_96K_PSY
 #define CLEANROOM_FIX_96K_PSY 0
 #endif
+
+/* Huawei quant spec = clean mdct_buf / 2 (bit-verified corr=1.0, ratio 2.0).
+ * Apply 0.5 only to the quantization input, not to SF/psy computation. */
+#ifndef CLEANROOM_FIX_96K_QUANTSPEC
+#define CLEANROOM_FIX_96K_QUANTSPEC 0
+#endif
 static const int16_t HUAWEI_BD_96K[2][32] = {
     {4,5,8,9,8,6,5,4,4,4,4,3,3,3,3,2,2,2,2,2,2,1,1,1,1,1,0,0,0,0,0,0}, /* ch0 */
     {4,5,8,9,8,6,5,4,4,4,4,3,3,3,3,2,2,2,2,2,2,1,1,1,1,1,0,0,0,0,0,0}  /* ch1 */
@@ -657,9 +663,9 @@ static void quantize_spectrum(L2hcEncoderState *st, int ch) {
         int sf = st->scale_factors[ch][b];
 #if CLEANROOM_FIX_96K_PSY
         if (N == 960) {
-            int qs = (sf < psy_scale) ? sf : psy_scale;   /* min(psy, scale) */
-            int bd = sf - qs;                              /* max(psy-scale,0) */
+            int bd = sf - psy_scale;                       /* max(psy-BD_scale,0) */
             if (bd < 0) bd = 0;
+            int qs = (sf < psy_scale) ? sf : psy_scale;     /* quant_scale = BD scale */
             st->bit_depths[ch][b] = (int16_t)bd;
             st->quant_scale[ch][b] = (int16_t)qs;
             if (bd > 0) active_samples += (tbl[b+1] - tbl[b]);
@@ -730,6 +736,9 @@ static void quantize_spectrum(L2hcEncoderState *st, int ch) {
 
         for (int k = start_bin; k < end_bin; k++) {
             float val = spec[k];
+#if CLEANROOM_FIX_96K_QUANTSPEC
+            if (N == 960) val *= 0.5f;   /* Huawei s20 vs clean 2/N */
+#endif
             int q_val = (int)(fabsf(val) * inv_step + rounding);
             if (q_val > max_val) q_val = max_val;
             q[k] = q_val;
