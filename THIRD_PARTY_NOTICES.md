@@ -30,6 +30,32 @@ Jean-Marc Valin, Timothy B. Terriberry, CSIRO, Gregory Maxwell, Mark Borgerding,
 BSD 3-Clause License, text in `third_party/opus/COPYING`. Built into the module's native library as
 the open SSC encoder.
 
+### L2HC-native-linux (clean-room encoder)
+
+`third_party/l2hc-native/`: L2HC-native-linux v1.1.1
+(<https://github.com/darakcheeff/L2HC-native-linux>, tag `v1.1.1`, commit
+`b37485f12d98edeb901f2ae09fec369c20623d3b`), MIT License; see
+`third_party/l2hc-native/LICENSE`. Contains `src/`, `include/`, and the
+`docs/` format/algorithm/specification notes, with LF line endings (content is
+byte-identical to the upstream tag apart from line endings). Copyright (c) 2026
+darakcheeff.
+
+> **WARNING — 96 kHz IS BROKEN WITH THIS ENCODER.** On real hardware this clean-room
+> encoder produces noise instead of audio at 96 kHz at every bitrate tested
+> (320/640/960 kbps); only 48 kHz has been verified to sound normal. It is **not**
+> Huawei's proprietary `libl2hcV2.so`, and it is **not** shipped in any released APK.
+> Do not package its output, do not enable 96 kHz, and do not merge this branch into
+> `main` before the issue is fixed. See `third_party/l2hc-native/README.md` and
+> `docs/cleanroom-playback-test-plan.md` §13.
+
+This is an **experimental, optional encoder source** for the clean-room adaptation
+work on the `clearroom` branch. It is currently built only by the development
+script `tools/cleanroom-encoder/build.sh` into a test `.so`; it is **not** wired
+into the Gradle/CMake build, is **not** packaged in any released APK, and no
+runtime behaviour of the module changes. `tools/cleanroom-encoder/getparam_shim.c`
+adds the fifth `AudioL2hcEncGetParam` ABI symbol required by the module's vendor
+loader; it is a project-side shim, not upstream code.
+
 ### AOSP libheadtracking (ported logic)
 
 `core/src/main/java/.../core/HeadYaw.java` ports the recentering logic of AOSP's head tracking
