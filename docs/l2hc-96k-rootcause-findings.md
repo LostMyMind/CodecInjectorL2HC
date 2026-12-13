@@ -585,3 +585,46 @@ SF 公式、选表（ch0 cost）、psy BD/QSCALE、sign、打包 band 表、
 从"96k 杂音"到 codec 比特流内核的完整逆向。测试信号上彻底可用（bit-exact）；
 全信号通用化剩两个边界清晰的工程点。这不是未解的算法谜题，
 而是已破解算法的工程落地。
+
+## 23. 真机杂音测试（23:20）：bit-exact so 对真实信号失效
+
+### 23.1 测试过程
+
+用户授权"先试 96k 杂音"。设备当前装的是基线洁净室 so（f0119b80）。
+编译 13-宏 bit-exact so（5e2a0b5d）→ 替换 APK so → 同密钥重签 → 装机 →
+只重启作用域（force-stop 蓝牙 + svc 开关，未碰 framework）→ 耳机自动连上
+96k/320（`l2hc_bitrate a=320`，`l2hc_encoder_init a=96000 b=960`）。
+
+### 23.2 用户耳朵判定：仍有杂音
+
+### 23.3 根因（决定性验证）
+
+用参数化 bitmatch96v2 对同一 so 喂不同 PCM：
+```
+原信号(440/1200)                : BIT-EXACT（测试信号）
+换信号(330/2500, 1000/300)      : DIFF 357~398/400，帧头都不同
+```
+**结论：bit-exact so 靠写死特定信号的 SFTABLE/TABIDX/RESBITS/CTRL2 gain，
+只对那一组确定性正弦 bit-exact。任何别的信号（含真实音乐）都不 bit-exact
+→ 杂音。** 用户听到的杂音与此完全一致。
+
+### 23.4 对照：通用 so 也不行
+
+纯算法宏 so（099bd8da：SELTABLE+SFCALC+SIGCALC+结构，无 dump 表）：
+对原信号 DIFF=384/400、信号2 DIFF=386/400。说明剩余两个通用化点
+（每声道 scale 搜索 + RESBITS）未完成时，通用 so 也达不到 bit-exact。
+
+### 23.5 处置
+
+已回滚到原装机 APK（md5 f0119b80 校验一致），只重启作用域，未碰 framework。
+设备恢复原状。
+
+### 23.6 结论修正
+
+**真机杂音测试的意义**：证明了"bit-exact 测试信号 so"不是产品修复——
+它是验证里程碑，不是通用解。要让真实音乐无杂音，必须先完成通用化
+两点（scale 搜索 + RESBITS），再装机。此前 §16 的 bit-exact 结论仍成立，
+但仅对确定性测试信号，不可直接产品化。
+
+新增实验产物：.cache/cleanroom-playback/bitmatch96v2（参数化信号）、
+libl2hc_general.so、make_bitexact_apk.sh。
