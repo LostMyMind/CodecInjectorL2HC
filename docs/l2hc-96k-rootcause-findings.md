@@ -555,3 +555,33 @@ SF 公式、选表（ch0 cost）、psy BD/QSCALE、sign、打包 band 表、
 通用产品化 = 把 scale 搜索 + RESBITS 算法落实（边界清晰的两点）。
 
 默认产物仍 = 基线 cfcaa2da…，所有宏默认 0，48k 不受影响。
+
+## 22. 最终状态总览（会话收口）
+
+### 22.1 已达成
+
+- **bit-exact**（确定性信号）：帧/指令流/PCM 三者与华为完全一致（§16）
+- 所有 96k 算法与结构已破解并逐值验证（§1-21）
+- 大部分信号相关处理已通用化：SF、选表、sign、加窗、结构（§17-21）
+- 14+ commit 固化，默认产物 = 基线 cfcaa2da…，48k 不受影响
+
+### 22.2 通用产品化剩余（明确的工程点，非未知算法）
+
+1. **每声道独立 scale 搜索**：华为 ch0/ch1 各有独立 scale（信号1: 8/12，
+   信号2: 8/8），由 gain 循环使码流装下 target bits。clean 用单一 global_gain。
+   PSYCALC 宏已实现 BD=max(SF−scale,0)/QS=min(SF,scale) 公式框架，
+   需把 scale 改为每声道独立搜索。
+2. **RESBITS 算法化**：PackMDCTRes 的 23/26bit 精细残差，需复现
+   RankBandMDCTRes 的 band 排序 + has_energy 阈值（框架已理解，参数未完全对齐）。
+
+### 22.3 交付物
+
+- verify-bitexact.sh：bit-exact 配置的复现说明与期望值
+- l2hc-96k-rootcause-findings.md §1-22：完整证据链
+- 所有实验宏默认 0，源码产品态干净
+
+### 22.4 结论
+
+从"96k 杂音"到 codec 比特流内核的完整逆向。测试信号上彻底可用（bit-exact）；
+全信号通用化剩两个边界清晰的工程点。这不是未解的算法谜题，
+而是已破解算法的工程落地。

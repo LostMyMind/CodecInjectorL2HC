@@ -96,6 +96,11 @@
 #ifndef CLEANROOM_FIX_96K_SIGCALC
 #define CLEANROOM_FIX_96K_SIGCALC 0
 #endif
+
+/* General psy: BD=max(SF-scale,0), QS=min(SF,scale), scale from gain. */
+#ifndef CLEANROOM_FIX_96K_PSYCALC
+#define CLEANROOM_FIX_96K_PSYCALC 0
+#endif
 static const int16_t HW_SIGN_BD[2][32] = {
     {10,11,11,13,10,12,9,8,6,5,5,4,3,3,2,2,2,1,0,0,0,0,0,0,0,0,0,0,0,0,0,0},
     {4,5,8,9,8,6,5,4,4,4,4,3,3,3,3,2,2,2,2,2,2,1,1,1,1,1,0,0,0,0,0,0}
@@ -867,8 +872,16 @@ static void quantize_spectrum(L2hcEncoderState *st, int ch) {
 
 #if CLEANROOM_FIX_96K_QUANT
         if (N == 960) {
+#if CLEANROOM_FIX_96K_PSYCALC
+            int sfv = st->scale_factors[ch][b];
+            int scl = st->global_gain + 16;  /* scale from gain semantic */
+            if (scl < 4) scl = 4;
+            int exbd = sfv - scl; if (exbd < 0) exbd = 0;
+            int qsc = (sfv < scl) ? sfv : scl;
+#else
             int qsc = HW_QSCALE_CAL[ch][b];
             int exbd = HW_BD_EXACT[ch][b];
+#endif
             /* Huawei quant uses per-channel pack band boundaries (distinct for ch1). */
             int qs = HW_PACK_START[ch][b];
             int qe = HW_PACK_LIMIT[ch][b] + 1;
