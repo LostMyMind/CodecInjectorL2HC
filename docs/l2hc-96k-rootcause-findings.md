@@ -297,3 +297,24 @@ bit-exact prefix: 0 → 54 → 55 → 401 → 658/1492
 剩余：PackMDCTRes 23 bit/ch + ch1 对应部分。
 
 默认产物 = 基线 cfcaa2da…，所有宏默认 0，48k 不受影响。
+
+## 13. 接近 bit-exact（23:55）：prefix 731/1492
+
+### 13.1 剩余字段逐个修正：
+
+- PackMDCTRes 23/24bit per ch（HW_RES_CH0/CH1 常量，宏 RESBITS）
+- ch1 独立 control（gain=0x14,frac=1,table=3,diff=1，宏 CTRL2），在 SF 之前写、无 low_br
+- SFTABLE ch1 尾部修正（最后4个=12）+ 启用 SFTABLE=1
+
+### 13.2 结果
+
+bit-exact prefix: 401→658→681→702→731/1492（1315/1492 逐条精确）
+ch0 全部字段 + ch1 control/SF 已完全匹配华为。
+华为帧 md5=8e852ec3，当前帧 md5=faae8037（还有 ch1 打包区差异）。
+
+### 13.3 当前差异
+
+instr731 起（ch1 SF 尾部/表索引/打包区），ch1 的 SF 数组已解析确认
+与华为相同，但后续码字不同——可能 ch1 残差/打包用不同参数。
+
+所有宏默认 0，产品产物 = 基线 cfcaa2da…。
