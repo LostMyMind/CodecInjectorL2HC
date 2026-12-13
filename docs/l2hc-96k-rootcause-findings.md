@@ -819,3 +819,51 @@ frac demotion。但引入了一个编译陷阱（见29.2），已回退，源码
    确保默认产物绝对不变
 2. 实现 gain×frac 联合搜索（华为：初值−8，超预算 frac++/gain++）
 3. 建立 band_table_idx → 帧头 table 3bit 字段的映射（已知 idx4→1, idx3→7）
+
+## 30. 华为 gain 循环完全反汇编（00:00）
+
+### 30.1 EncodeMDCT gain 循环（0x2001c）破解
+
+从反汇编完整读出华为 gain 循环：
+
+**粗调阶段**（0x20200-0x20244）:
+```
+frac 初值=0 (strh wzr,[x20,#0x109a])
+loop: bits=CountBitsRough(...)
+  if bits < target:              // 预算未用满，放大码流
+    if frac==0: gain--
+    if gain < -8: break           // cmn w10,#8; b.lt
+    frac = (frac+7) & 7           // frac--
+  else break
+```
+
+**精调阶段**（0x204e0-0x20518）:
+```
+loop: bits=CountBitsExact(...)
+  if bits > target:              // 超预算，缩小码流
+    if frac==7: gain++
+    frac = (frac+1) & 7           // frac++
+  else break
+```
+
+**这是双向搜索**：粗调从大到小找到刚好装下，精调微调 frac/gain。
+gain 范围 -8..7，frac 0..7。单一全局 gain（非每声道独立）。
+
+### 30.2 落地尝试与问题
+
+在 clean 实现该循环（GAINLOOP 宏）后性能反而退化（基准 DIFF=381）。
+根因：华为 gain 语义（gain=-8→scale=8）与 clean 的 BD 计算路径
+（QUANT 宏用 dump 表覆盖 global_gain）耦合。关掉 QUANT 后帧头 gain 字段
+又不对（0x3f vs 0x82）。需要更细的代码级对接。
+
+### 30.3 编译陷阱验证澄清
+
+宏定义本身（`#define ... 0`）不影响默认产物；之前的 md5 变化是
+**函数体改动**导致（即使在 #if 块内，clang 仍可能因静态函数处理改变输出）。
+已将"每次改动后重验默认 md5==cfcaa2da"作为硬性流程。
+
+### 30.4 状态
+
+- 源码回退到 git HEAD，工作区干净，默认产物 cfcaa2da…
+- 最佳配置（SCALESEARCH+QUANT+CHTABLE+固定表索引）基准信号 BIT-EXACT ✓
+- 华为 gain 循环算法已完全破解（§30.1），落地是明确的工程对接
