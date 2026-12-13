@@ -759,3 +759,33 @@ CTRL/TBLORDER/INTERLEAVE/PACKTBL/T4LIMIT/SCALESEARCH/CTRL2/RESBITS）：
 bit-exact 里程碑（信号特定配置）仍完好（bitmatch96v3 验证 DIFF=0）。
 全通用配置对基准信号已推进到仅差4字节；跨信号通用化仍有工作。
 默认产物仍 = 基线 cfcaa2da…。
+
+## 28. 逐宏二分 + 全通用基准信号 BIT-EXACT（23:55）
+
+### 28.1 二分定位（从 bit-exact 基准逐个替换）
+
+- 步骤1 SFTABLE→SFCALC/SELTABLE：仍 BIT-EXACT ✓
+- 步骤2 SIGNMASK→SIGCALC：仍 BIT-EXACT ✓
+- 步骤3 TABIDX→TBLSELECT：破坏（DIFF=119, first=212）
+  - 根因：TBLSELECT 对 ch1 的 2tup/4tup 表选了1，华为是0
+  - 修复：表索引按声道固定（ch0 t1=1, ch1 t1=3; t4=t2=0）
+    —— 4 信号 dump 验证此规律恒定
+- 修复后 + CHTABLE + SCALESEARCH：**基准信号 BIT-EXACT（0/400）**
+
+### 28.2 跨信号测试（全通用配置）
+
+- 440/1200（基准）：BIT-EXACT ✓
+- 330/2500：DIFF=390/400，帧头 gain=1/frac=2/table=7（clean 固定 0/5/1）
+- 1000/300：DIFF=392/400，帧头 gain=31/frac=2/table=7（同上）
+
+### 28.3 剩余点（明确）
+
+华为帧头 gain/frac/table 由 gain 循环**联合搜索**决定（gain×frac×table），
+我的 SCALESEARCH 只搜了 scale，gain/frac/table 输出固定基准值。
+基准信号碰巧匹配 → bit-exact；换信号就不匹配。
+需复现华为完整 gain 循环（联合搜索 frac/table），这是明确的单点。
+
+### 28.4 状态
+
+默认产物 = 基线 cfcaa2da…，README 已有警告（用户 23:46 更新）。
+代码已 push 到 origin/clearroom。全通用宏默认 0，48k 不受影响。

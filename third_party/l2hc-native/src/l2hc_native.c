@@ -1092,6 +1092,7 @@ static int select_1tup_table(const L2hcEncoderState *st, int ch) {
 
 static int select_2tup_table(const L2hcEncoderState *st, int ch) {
 #if CLEANROOM_FIX_96K_TBLSELECT
+    if (st->frame_samples == 960) return 0;  /* Huawei: 2tup table0 */
     if (st->frame_samples == 960) {
         const int16_t *tbl = get_ch_band_table(st, ch);
         const int32_t *q = st->q_mdct[ch];
@@ -1156,6 +1157,7 @@ static int select_2tup_table(const L2hcEncoderState *st, int ch) {
 
 static int select_4tup_table(const L2hcEncoderState *st, int ch) {
 #if CLEANROOM_FIX_96K_TBLSELECT
+    if (st->frame_samples == 960) return 0;  /* Huawei: 4tup table0 */
     if (st->frame_samples == 960) {
         const int16_t *tbl = get_ch_band_table(st, ch);
         const int32_t *q = st->q_mdct[ch];
