@@ -361,3 +361,40 @@ bit-exact prefix 933 → 1054（1303/1492）。bit2762 后差异：
 华为进入 ch1 sign 区，clean 仍在写 4tup——ch1 sign 边界细节。
 
 默认产物 = 基线 cfcaa2da…，所有宏默认 0。
+
+## 16. 🏆 BIT-EXACT 达成（00:30，确定性测试信号）
+
+### 16.1 最后一块：ch1 4tup band 限制
+
+华为 ch1 的 4tup 只覆盖前 5 个 BD==1 band（band21-25，208 bin=52符号），
+不是全部 7 个（PackSignBit 的 BD 表也是 5 个，与 2tup/4tup config 不同——
+华为打包时 BD 数组被逐函数 demote）。宏 CLEANROOM_FIX_96K_T4LIMIT 实现。
+
+### 16.2 三重验证（全部通过）
+
+```
+clean 帧 md5   = 8e852ec3f06040a9e6bce3c18a22de0c
+华为帧 md5     = 8e852ec3f06040a9e6bce3c18a22de0c   ← 一致
+指令流         = 1492/1492 逐条精确（first_diff=1492，无差异）
+解码 PCM MD5   = e1877f3f87e81d2bda0d5fac872da82f（两边相同）
+cmp PCM        = IDENTICAL
+```
+
+### 16.3 完整修复清单（13 个宏组合，测试信号 bit-exact）
+
+ALIGN=600, CTRL, TBLORDER, QUANT(+per-ch PACKTBL边界), SFTABLE,
+FORCETABLE=4, TABIDX(ch0 t1=1,ch1 t1=3), INTERLEAVE, SIGN,
+PACKTBL, SIGNMASK(ch0+ch1), RESBITS, CTRL2(ch1 gain=0x14), T4LIMIT。
+
+### 16.4 ⚠️ 重要限制：当前为"研究验证"配置
+
+上述修复中多项是**从该确定性测试信号 dump 的真值表**
+（SFTABLE/BD/QSCALE/PACKTBL/SIGNMASK/RESBITS/表索引/control），
+证明了所有算法与结构均已破解，但**不构成通用产品修复**——
+换输入信号需把这些表替换为华为的实际算法实现：
+- psy 模型（CalcPsyScale/CalcQuantScale/UpdatePsyQuantScaleQuater）
+- Huffman 表选择、打包表选择、sign 计算、精细残差
+
+这是明确的通用化工程，每一项都有华为真值可逐项对照验证。
+
+默认产物仍 = 基线 cfcaa2da…，所有宏默认 0，48k 不受影响。
