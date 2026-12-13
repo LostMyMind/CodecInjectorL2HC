@@ -789,3 +789,33 @@ bit-exact 里程碑（信号特定配置）仍完好（bitmatch96v3 验证 DIFF=
 
 默认产物 = 基线 cfcaa2da…，README 已有警告（用户 23:46 更新）。
 代码已 push 到 origin/clearroom。全通用宏默认 0，48k 不受影响。
+
+## 29. gain 联合搜索尝试 + 编译陷阱（23:57）
+
+### 29.1 尝试
+
+为复现华为 gain 循环的 frac 维度，尝试把 set_bdqs_scale 加 frac 参数 +
+frac demotion。但引入了一个编译陷阱（见29.2），已回退，源码恢复干净。
+
+### 29.2 重要编译陷阱
+
+**即使宏 `CLEANROOM_FIX_96K_SCALESEARCH=0`，`#if` 块内的辅助函数改动
+仍改变了默认 so 的 md5（cfcaa2da→57ad9575）。** 说明这些"实验宏块"并非
+完全隔离——可能是 clang 对未使用静态函数的处理、或宏定义顺序导致。
+**教训：任何源码改动后必须重新验证默认产物 md5 == cfcaa2da…，
+不能只依赖"宏默认0所以无影响"的假设。** 已加入验证流程。
+
+### 29.3 当前确认状态
+
+- 源码已回退到 git HEAD（a90edd9），默认产物 cfcaa2da… ✓
+- 全通用配置基准信号 BIT-EXACT（§28）
+- 跨信号剩余：gain/frac/table 联合搜索（华为 gain 循环）
+- 所有成果已 push 到 origin/clearroom
+
+### 29.4 下一步（明确）
+
+复现华为 gain 循环需要：
+1. 先解决 #if 隔离问题（把实验代码移到独立 .c 或用函数指针注入），
+   确保默认产物绝对不变
+2. 实现 gain×frac 联合搜索（华为：初值−8，超预算 frac++/gain++）
+3. 建立 band_table_idx → 帧头 table 3bit 字段的映射（已知 idx4→1, idx3→7）
