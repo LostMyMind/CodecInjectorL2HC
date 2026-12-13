@@ -122,7 +122,11 @@ const port::CodecPlugin kPlugin{
     "SSC",
     18,
     UINT64_C(0x00000001030075ff),
-    1000000,  // selected on a fresh connection, so the stack starts its software session
+    // BTAV_A2DP_CODEC_PRIORITY_DEFAULT: the stack derives 1000 * (index + 1) + 1, above every
+    // built-in codec, so this codec is still chosen on a fresh connection; a codec the user picks
+    // gets HIGHEST and wins. HIGHEST here would also be the codec's default, which a user choice
+    // demotes it to: the two would tie, and the higher index (this codec) would stay.
+    0,
     make_ssc_codec_table,
     bind_encoder,
     is_ssc_codec,

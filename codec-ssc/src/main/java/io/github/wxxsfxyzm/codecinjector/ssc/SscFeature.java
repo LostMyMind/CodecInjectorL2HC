@@ -207,7 +207,10 @@ public final class SscFeature implements CodecFeature {
         }
         BluetoothCodecType type = current.getExtendedCodecType();
         int rate = uhq ? BluetoothCodecConfig.SAMPLE_RATE_96000 : BluetoothCodecConfig.SAMPLE_RATE_48000;
-        if (current.getSampleRate() == rate) return;
+        if (current.getSampleRate() == rate) {
+            log("stage=uhq_select unchanged rate=" + (uhq ? 96000 : 48000));
+            return;
+        }
         host.setCodecConfigPreference(device, new BluetoothCodecConfig.Builder()
                 .setExtendedCodecType(type)
                 .setCodecPriority(BluetoothCodecConfig.CODEC_PRIORITY_HIGHEST)
@@ -279,6 +282,7 @@ public final class SscFeature implements CodecFeature {
                 return;
             }
             boolean uhq = prefs.getBoolean(BudsSettingsBridge.uhqKey(device.getAddress()), false);
+            log("stage=uhq_check uhq=" + uhq + " current=" + status.getCodecConfig().getSampleRate());
             host.handler.post(() -> {
                 SscNative.nativeSetUhq(uhq);
                 try {

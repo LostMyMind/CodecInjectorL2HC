@@ -156,7 +156,11 @@ const port::CodecPlugin kPlugin{
     "AAC-ELD",
     kIndex,
     UINT64_C(0x0000008001004cff),  // 0xff | vendor << 8 | codec << 24
-    1000000,  // AirPods offer AAC and AAC-ELD; prefer AAC-ELD
+    // BTAV_A2DP_CODEC_PRIORITY_DEFAULT: the stack derives 1000 * (index + 1) + 1, above every
+    // built-in codec, so this codec is still chosen on a fresh connection; a codec the user picks
+    // gets HIGHEST and wins. HIGHEST here would also be the codec's default, which a user choice
+    // demotes it to: the two would tie, and the higher index (this codec) would stay.
+    0,
     make_codec_table,
     bind,
     is_aac_eld,

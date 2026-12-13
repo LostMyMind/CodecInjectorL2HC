@@ -9,6 +9,13 @@
   - it glides there at a rate that grows with the offset: slowly for small offsets, so slight
     tilts are not pulled away, quickly for large ones (up to 60 degrees per second);
   - a new head turn stops the glide at once; the head itself is always tracked directly.
+- **Fixed: choosing another codec in developer options did nothing while SSC or AAC-ELD was
+  active.** Both registered the highest priority as their default, so a codec the user picked
+  only tied with them and lost. They now take the stack's default (still above every built-in
+  codec, so they are still chosen on a new connection).
+- **Fixed: switching between SSC / AAC-ELD and a built-in codec (AAC, SBC, ...) during a
+  connection** was silent, or fell back to the phone speaker on the way back. HyperOS' stack does
+  not start the audio HAL session for the new codec on such a switch; the module now does.
 
 ## 1.0.6 (2026-12-14)
 
