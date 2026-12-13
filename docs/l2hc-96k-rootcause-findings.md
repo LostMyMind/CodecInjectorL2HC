@@ -398,3 +398,36 @@ PACKTBL, SIGNMASK(ch0+ch1), RESBITS, CTRL2(ch1 gain=0x14), T4LIMIT。
 这是明确的通用化工程，每一项都有华为真值可逐项对照验证。
 
 默认产物仍 = 基线 cfcaa2da…，所有宏默认 0，48k 不受影响。
+
+## 17. 通用化进展（01:00）：SF 公式与固定表破解
+
+### 17.1 信号2 对比测试（关键诊断）
+
+用第二个测试信号（330/2500Hz vs 440/1200Hz）验证通用性：
+- **当前 bit-exact 配置对信号2 输出信号1的帧** → 确认硬编码表非通用
+- 华为信号2 帧 md5=f0752c9a（与信号1 8e852ec3 不同）
+- 华为信号2 帧头 table 字段=7（信号1=1）→ 选表不同
+
+### 17.2 信号无关的固定表（可直接通用化）
+
+dump 信号2 的 Pack4TupOne config 证明：
+- HW_PACK_BD/START/LIMIT（打包 band 表）两信号完全相同 ✓
+- 这些是固定结构表，非信号相关
+
+### 17.3 通用 SF 公式（破解）
+
+```
+SF[ch][b] = int(log2(peak_over_band) + 1)
+peak 从华为 spec (= clean mdct_buf × 0.5) 取
+band 表: 信号1→table4, 信号2→table3（华为选表）
+```
+验证：华为 spec + 正确表 + 此公式 → SF 32/32 精确（两信号各ch）。
+实现了 CLEANROOM_FIX_96K_SFCALC 宏（配合正确 band 表时通用）。
+
+### 17.4 通用化剩余单点
+
+**选表算法**：华为根据频谱选 BAND_960 表（帧头 table 字段编码结果），
+clean 的 select_band_table 算法与之不同。破译华为选表算法后，
+SF/SFCALC 即可完全通用，无需 SFTABLE。
+
+默认产物仍 = 基线 cfcaa2da…，所有宏默认 0。
