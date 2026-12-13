@@ -628,3 +628,33 @@ SF 公式、选表（ch0 cost）、psy BD/QSCALE、sign、打包 band 表、
 
 新增实验产物：.cache/cleanroom-playback/bitmatch96v2（参数化信号）、
 libl2hc_general.so、make_bitexact_apk.sh。
+
+## 24. 华为 so 对照 + 真机流基准（23:22）
+
+### 24.1 A/B 对照坐实
+
+装回 release APK（华为 so，md5 b064ffd0，so=dfcfe478），只重启作用域：
+- 生效指纹 `l2hc_vendor_open a=91688`（华为）✓
+- 耳机连上、`mCodecConfig sampleRate=0x8(96000)`、码率 `l2hc_bitrate a=320` ✓
+- 编码 init `a=96000 b=960` ✓
+- **用户耳朵判定：正常无杂音** ✓
+
+与 §23 洁净室 so 环境完全一致（唯一变量=so），
+坐实：96k 路径/RTP/耳机/Dolby 全部正常，问题 100% 在洁净室 so 码流。
+
+### 24.2 真机 96k 流基准数据（华为 so，可用于通用化验证）
+
+- `btif_a2dp_source_enqueue_callback` = 1058~1074 次 / 5s ≈ **211~215 次/秒**
+- L2HC 96k: frame=960 samples @96k → **100 帧/秒**（10ms/帧）
+- ≈ 2.1 enqueue/帧（A2DP 分片），**无丢帧**
+- 10s 窗口：enqueue_fail / l2hc_encode_error / write_full / pacing 异常 = 0
+- audio track: 96000 Hz, HAL frame count 1024, PCM_24_BIT_PACKED
+- write_req handle=9, 返回 0（成功），每秒抽样1条（%200）
+- 码率固定 320 kbps（自适应起步档）
+
+这些是通用 so 达成后应对照的"健康基线"。
+
+### 24.3 设备状态
+
+当前装机 = release APK（华为 so，b064ffd0），96k 正常播放中。
+作用域已重启，未碰系统框架。这是已知良好的回滚点。
