@@ -46,6 +46,14 @@
 #define CLEANROOM_FIX_96K_QUANT 0
 #endif
 
+#ifndef CLEANROOM_FIX_96K_SIGN
+#define CLEANROOM_FIX_96K_SIGN 0
+#endif
+
+#ifndef CLEANROOM_FIX_96K_INTERLEAVE
+#define CLEANROOM_FIX_96K_INTERLEAVE 0
+#endif
+
 #ifndef CLEANROOM_FIX_96K_TABIDX
 #define CLEANROOM_FIX_96K_TABIDX 0
 #endif
@@ -1199,6 +1207,117 @@ static void pack_frame(L2hcEncoderState *st, L2hcBitWriter *w) {
             bw_write(w, (uint64_t)st->t1_idx[ch], 2);
         }
 #endif
+#if CLEANROOM_FIX_96K_INTERLEAVE
+        if (st->frame_samples == 960) {
+
+        const int32_t *q = st->q_mdct[ch];
+
+        /* 5a. Pack1TupThree - PASS 1: MSB Huffman symbols across all bd>=3 bands */
+        for (int b = 0; b < L2HC_NUM_BANDS; b++) {
+            int bd = st->bit_depths[ch][b];
+            if (bd < 3) continue;
+            int start_bin = tbl[b];
+            int end_bin = tbl[b + 1];
+            int shift = bd - 3;
+            for (int k = start_bin; k < end_bin; k++) {
+                int msb = q[k] >> shift;
+#if CLEANROOM_FIX_GAIN_SCALE_SIGN
+                if (msb < 0) msb = 0;
+#endif
+                if (msb > 7) msb = 7;
+                const int16_t *tbl1 = g_huf_1tup_tables[st->t1_idx[ch]];
+                int code = tbl1[msb * 3 + 1];
+                int len  = tbl1[msb * 3 + 2];
+                bw_write(w, code, len);
+            }
+        }
+
+        /* 5b. Pack1TupThree - PASS 2: LSB residual bits across all bd>=3 bands */
+        for (int b = 0; b < L2HC_NUM_BANDS; b++) {
+            int bd = st->bit_depths[ch][b];
+            if (bd < 3) continue;
+            int start_bin = tbl[b];
+            int end_bin = tbl[b + 1];
+            int shift = bd - 3;
+            if (shift > 0) {
+                uint32_t mask = (1 << shift) - 1;
+                for (int k = start_bin; k < end_bin; k++) {
+                    bw_write(w, q[k] & mask, shift);
+                }
+            }
+        }
+
+        /* 5c. Pack2TupTwo (bands with bd == 2) */
+        {
+            int acc = 0, count = 0;
+            const int16_t *tbl2 = g_huf_2tup_tables[st->t2_idx[ch]];
+            for (int b = 0; b < L2HC_NUM_BANDS; b++) {
+                if (st->bit_depths[ch][b] != 2) continue;
+                int start_bin = tbl[b];
+                int end_bin = tbl[b + 1];
+                for (int k = start_bin; k < end_bin; k++) {
+                    acc = (acc << 2) | (q[k] & 3);
+                    count++;
+                    if (count == 2) {
+                        int code = tbl2[acc * 3 + 1];
+                        int len  = tbl2[acc * 3 + 2];
+                        bw_write(w, code, len);
+                        acc = 0;
+                        count = 0;
+                    }
+                }
+            }
+            if (count > 0) {
+                bw_write(w, acc & 3, 2);
+            }
+        }
+
+        /* 5d. Pack4TupOne (bands with bd == 1) */
+        {
+            int acc = 0, count = 0;
+            const int16_t *tbl4 = g_huf_4tup_tables[st->t4_idx[ch]];
+            for (int b = 0; b < L2HC_NUM_BANDS; b++) {
+                if (st->bit_depths[ch][b] != 1) continue;
+                int start_bin = tbl[b];
+                int end_bin = tbl[b + 1];
+                for (int k = start_bin; k < end_bin; k++) {
+                    acc = (acc << 1) | (q[k] & 1);
+                    count++;
+                    if (count == 4) {
+                        int code = tbl4[acc * 3 + 1];
+                        int len  = tbl4[acc * 3 + 2];
+                        bw_write(w, code, len);
+                        acc = 0;
+                        count = 0;
+                    }
+                }
+            }
+            if (count > 0) {
+                bw_write(w, acc & ((1 << count) - 1), count);
+            }
+        }
+
+        /* 5e. Sign bits */
+        for (int b = 0; b < L2HC_NUM_BANDS; b++) {
+#if CLEANROOM_FIX_96K_SIGN
+            if (st->frame_samples == 960) {
+                int start_bin = tbl[b];
+                int end_bin = tbl[b + 1];
+                for (int k = start_bin; k < end_bin; k++) {
+                    if (q[k] != 0) bw_write(w, st->q_sign[ch][k], 1);
+                }
+                continue;
+            }
+#endif
+            if (st->bit_depths[ch][b] <= 0) continue;
+            int start_bin = tbl[b];
+            int end_bin = tbl[b + 1];
+            for (int k = start_bin; k < end_bin; k++) {
+                if (q[k] > 0) bw_write(w, st->q_sign[ch][k], 1);
+            }
+        }
+        }
+#endif
     }
 
     /* 4. Table selection: 3 x 2 bits per channel (4tup, 2tup, 1tup) */
@@ -1210,6 +1329,7 @@ static void pack_frame(L2hcEncoderState *st, L2hcBitWriter *w) {
     }
 #endif
 
+#if !CLEANROOM_FIX_96K_INTERLEAVE
     /* 5. Spectral Data per Channel (PackMDCTHighBitRate) */
     for (int ch = 0; ch < st->channels; ch++) {
         const int32_t *q = st->q_mdct[ch];
@@ -1305,12 +1425,19 @@ static void pack_frame(L2hcEncoderState *st, L2hcBitWriter *w) {
             int start_bin = tbl[b];
             int end_bin = tbl[b + 1];
             for (int k = start_bin; k < end_bin; k++) {
+#if CLEANROOM_FIX_96K_SIGN
+                if (st->frame_samples == 960 && q[k] != 0) {
+                    bw_write(w, st->q_sign[ch][k], 1);
+                } else
+#endif
                 if (q[k] > 0) {
                     bw_write(w, st->q_sign[ch][k], 1);
                 }
             }
         }
     }
+
+#endif
 
     /* 6. PackMDCTRes: fine residual bits across ranked bands (matches Ghidra PackMDCTResBranch_0013e648) */
     {

@@ -234,3 +234,33 @@ clean=18/5）——华为 ch1 SF 编码方式与 ch0 不同（可能是差分/SF
 
 默认产物 = 基线 cfcaa2da…，所有宏默认 0，48k 不受影响。
 未装机、未 commit/push 到 main。证据在 clearroom 分支 commits。
+
+## 11. 交织打包进展（23:00）
+
+### 11.1 结构性 bug #4：字段按声道交织
+
+华为 PackOrder 确认每声道完整 [control→SF→表索引→1tup→2tup→4tup→sign→res]，
+clean 是按字段分组（所有 SF → 所有残差）。宏 `CLEANROOM_FIX_96K_INTERLEAVE`
+把 section5 残差循环内嵌到 section3 的 ch 循环，实现交织。
+
+**效果**：bit-exact prefix 从 55 跳到 **401 条指令**（710/1492 精确匹配），
+corr 0.66→0.77。401 条覆盖 ch0 完整 SF+表索引+1tup+2tup+4tup。
+
+### 11.2 剩余差异（4tup/sign 边界）
+
+bit1323（instr401）起：华为切到 sign bits（PackSignBit），clean 还在写
+4tup 码字（f/4,c/4,f/4）。说明 clean 的 BD==1 band 的 4tup 数量偏多
+——可能华为 4tup 的 residual 处理（末尾不足4个的处理）不同。
+
+这是打包层最后的边界细节，量化/q/SF/表索引/交织结构均已正确。
+
+### 11.3 累计 bit-exact 进展
+
+| 阶段 | prefix 匹配指令 |
+|---|---|
+| 基线 | 0 |
+| CTRL+ALIGN+TBLORDER | 54 |
+| +精确量化+BD+表索引 | 55 |
+| +INTERLEAVE | **401** |
+
+默认产物 = 基线 cfcaa2da…，所有宏默认 0，48k 不受影响。
