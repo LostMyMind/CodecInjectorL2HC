@@ -646,3 +646,30 @@ TxQueue、`dumpsys audio` 的 `deviceIds`/`state=STARTED`、btsnoop 帧尾 paddi
 - Step B（CMake 直出 `libl2hcV2.so` / 删专有 so）仍按 §14.3 留到 96k 修好之后另案。
 - 下一步仍是 §13.5 的第一处单变量实验（96k `band_table_idx` 钉住为 1），
   改 `third_party/l2hc-native/src/l2hc_native.c` + 编译期宏，**待用户拍板**。
+
+---
+
+## 16. 提交与推送（15:59）
+
+用户要求 `git add` + `commit` + 推到远端 `clearroom` 分支，并用显眼警告说明
+洁净室 so 的来源与 96 kHz 损坏。
+
+| 项 | 值 |
+|---|---|
+| 提交 | **`65127b34d0cb0d343901118263b8ddef67385b23`**（`65127b3`），15 文件 / +4088 / −1 |
+| 远端 | `origin` = `git@github.com:LostMyMind/CodecInjectorL2HC.git`，新建分支 `clearroom`；`ls-remote` 校验远端 HEAD 与本地一致 |
+| 认证 | 复用本机已有 SSH key `~/.ssh/id_ed25519_github`，仅用**进程级** `GIT_SSH_COMMAND` 指定（`ssh -T git@github.com` 返回 `Hi LostMyMind!`）；**未改全局 git 配置、未用 token、凭据零残留** |
+| 工作区 | 提交后 `## clearroom...origin/clearroom`，干净 |
+
+### 警告落点（5 处，均有来源 + 96k 损坏说明）
+
+1. `third_party/l2hc-native/README.md` —— 顶部 `WARNING — DO NOT SHIP, AND DO NOT USE AT 96 kHz`
+   三条：96k 全码率杂音 / 不是华为专有 `libl2hcV2.so`（MIT v1.1.1, tag + commit,
+   未进 Gradle/CMake、未随 Release APK 发布）/ 禁止打包、禁止合 main；附来源表与证据指针。
+2. `THIRD_PARTY_NOTICES.md` —— MIT 条目内 `> WARNING` 引用块。
+3. `third_party/README.md` —— 表格下方 `> WARNING` 引用块。
+4. `docs/cleanroom-playback-test-plan.md` —— 文件顶部中文警告块（本文件）。
+5. **commit message** —— 标题 `(EXPERIMENTAL, 96 kHz BROKEN)`，正文首段 `WARNING:` 写明
+   96k 全码率杂音、仅 48k 正常、来源/许可/commit、未进 Gradle、禁止打包与合 main。
+
+未改动项目运行时代码、未装机；设备仍掉线（`adb devices` 空）。
