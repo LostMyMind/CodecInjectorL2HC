@@ -134,3 +134,22 @@ clean 最优:   corr=0.8257 lag=165
 分声道 scale）已全部实现为宏并逐值验证。q 逐值匹配华为。剩余为
 Huffman 表选择与 BD 尾部的细微差异（corr 0.826 vs 0.857）。
 默认产物仍 = 基线 cfcaa2da…，所有宏默认 0。
+
+## 8. 更新（22:20）：华为 BD/qscale 数值映射的未解偏移
+
+尝试把 dump 到的华为 ch0 最终数组直接注入 clean，发现映射非线性：
+```
+华为 PQ4 调用时 hook x1(BD) = [5,6,9,10,9,7,6,5,5,5,5,4,4,4,3,2,...]
+华为 PQ4 调用时 hook x2(qscale) = [11×14, 12×18]
+华为实际 q[0]=182 = spec(46663)/2^8   → 有效除数 2^8，但 qscale=11 (差3)
+华为 q[44]=71 = spec(18122)/2^8       → band14 qscale=12 但有效除数仍 2^8 (差4)
+```
+即华为的 quant_scale 数组值不是直接的 2 的幂指数，有 3~4 bit 的
+定点/frac 编码偏移未破解（可能与 frac_gain=5 或 16bit 定点表示有关）。
+
+**意义**：简单的 `BD=max(psy−8,0), quant_scale=min(psy,8)` 模型在低频区
+（bin0-43）恰好逐值匹配华为，但高频区偏离——根源是这个定点编码。
+要完全 bit-兼容需逆向 `QuantMDCT` 内部如何把 qscale 数组转成 inv_step。
+
+**当前最优仍**：PSY+QUANTSPEC+分声道scale（corr 0.826，q 前44bin逐值匹配），
+已固化在 commit 7e9770e。EXACT-tables 实验失败已撤销，源码回到干净固化态。
