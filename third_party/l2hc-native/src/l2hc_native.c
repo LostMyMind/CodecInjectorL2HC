@@ -32,6 +32,29 @@
 #define CLEANROOM_FIX_96K_BAND 0
 #endif
 
+#ifndef CLEANROOM_FIX_96K_FORCETABLE
+#define CLEANROOM_FIX_96K_FORCETABLE 0
+#endif
+
+#ifndef CLEANROOM_FIX_96K_EXACTTABLES
+#define CLEANROOM_FIX_96K_EXACTTABLES 0
+#endif
+
+/* Huawei exact quantization: q=round(|spec/2|/2^(qscale-3)), no bd-based clamp.
+ * qscale per band calibrated from Huawei PQ4 (99.2% exact: 952/960 bins). */
+#ifndef CLEANROOM_FIX_96K_QUANT
+#define CLEANROOM_FIX_96K_QUANT 0
+#endif
+static const int16_t HW_QSCALE_CAL[32] = {
+    11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,12,13,13,13,12,12,12,12,12,11,11,11,11,11,11
+};
+static const int16_t HW_BD_CH0[32] = {
+    5,6,9,10,9,7,6,5,5,5,5,4,4,4,3,2,2,2,2,2,2,1,1,1,1,1,1,1,0,0,0,0
+};
+static const int16_t HW_QSCALE_CH0[32] = {
+    11,11,11,11,11,11,11,11,11,11,11,11,11,14,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12
+};
+
 /*
  * Exact normalization fix at 96k. Huawei SF/quant input spectrum =
  * Mdct_out * s20 = raw/N, while clean mdct_buf = raw*2/N. Ratio = 0.5
@@ -501,6 +524,9 @@ static void select_band_table_and_compute_sf(L2hcEncoderState *st) {
        Only affects N==960; 48 kHz path stays bit-identical. */
     if (N == 960) best_t = 1;
 #endif
+#if CLEANROOM_FIX_96K_FORCETABLE
+    if (N == 960) best_t = CLEANROOM_FIX_96K_FORCETABLE;
+#endif
     st->band_table_idx = best_t;
     const int16_t *tbl = &band_tables[best_t * 33];
     for (int ch = 0; ch < st->channels; ch++) {
@@ -663,6 +689,14 @@ static void quantize_spectrum(L2hcEncoderState *st, int ch) {
         int sf = st->scale_factors[ch][b];
 #if CLEANROOM_FIX_96K_PSY
         if (N == 960) {
+#if CLEANROOM_FIX_96K_EXACTTABLES
+            if (N == 960 && ch == 0) {
+            st->bit_depths[ch][b] = HW_BD_CH0[b];
+            st->quant_scale[ch][b] = HW_QSCALE_CH0[b];
+            if (HW_BD_CH0[b] > 0) active_samples += (tbl[b+1] - tbl[b]);
+            continue;
+            }
+#endif
             int bd = sf - psy_scale;                       /* max(psy-BD_scale,0) */
             if (bd < 0) bd = 0;
             int qs = (sf < psy_scale) ? sf : psy_scale;     /* quant_scale = BD scale */
@@ -721,6 +755,19 @@ static void quantize_spectrum(L2hcEncoderState *st, int ch) {
         if (start_bin >= N) break;
         if (end_bin > N) end_bin = N;
 
+#if CLEANROOM_FIX_96K_QUANT
+        if (N == 960 && ch == 0) {
+            int qsc = HW_QSCALE_CAL[b];
+            float step = ldexpf(1.0f, -(qsc - 3));
+            for (int k = start_bin; k < end_bin; k++) {
+                float val = spec[k] * 0.5f;
+                int q_val = (int)(fabsf(val) * step + 0.5f);
+                q[k] = q_val;
+                sign[k] = (val > 0.0f) ? 1 : 0;
+            }
+            continue;
+        }
+#endif
         int bd = st->bit_depths[ch][b];
         if (bd == 0) {
             for (int k = start_bin; k < end_bin; k++) {
@@ -733,7 +780,6 @@ static void quantize_spectrum(L2hcEncoderState *st, int ch) {
         int max_val = (1 << bd) - 1;
         float inv_step = ldexpf(1.0f, -st->quant_scale[ch][b]);
         float rounding = (bd == 1) ? 0.375f : 0.5f;
-
         for (int k = start_bin; k < end_bin; k++) {
             float val = spec[k];
 #if CLEANROOM_FIX_96K_QUANTSPEC

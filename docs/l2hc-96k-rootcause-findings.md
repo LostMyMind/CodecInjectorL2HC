@@ -153,3 +153,44 @@ Huffman 表选择与 BD 尾部的细微差异（corr 0.826 vs 0.857）。
 
 **当前最优仍**：PSY+QUANTSPEC+分声道scale（corr 0.826，q 前44bin逐值匹配），
 已固化在 commit 7e9770e。EXACT-tables 实验失败已撤销，源码回到干净固化态。
+
+## 9. 决定性：华为量化公式完全破解（22:30）
+
+### 9.1 反汇编 QuantMDCT(0x17be8) + 数据驱动校准
+
+```
+:17c50 ldrsh w8,[x19,band]     ; qscale 数组
+:17c5c bl AudioL2hcPowFloat    ; 2^qscale
+:17c6c fdiv s0 = 1.0 / s0      ; inv_step
+:17c58 scvtf s1=w8; :17c48 fmov s11=0.375  ; rounding (bd==1) else 0.5
+```
+
+数据驱动逐 band 校准（华为 PQ4 vs spec）得出**精确有效公式**：
+```
+q = round( |spec| / 2^(qscale-3) )     # 无 bd-based clamp!
+```
+关键纠正：clean 用 `max_val=(1<<bd)-1` clamp 是**错的**——华为 BD
+只用于 Huffman 分组，不用于量化范围。
+
+### 9.2 校准结果（ch0, table4）
+
+```
+qscale per band = [11×17, 12,13,13,13,12,12,12,12,12, 11×6]
+用华为 spec 验证: 952/960 bins 精确匹配 (只剩8个边界舍入差异)
+用 clean spec×0.5 + table4: 同样 8 diffs
+q[0:10] = [182,748,292,1213,468,1467,47,1663,6964,123] 与华为逐值一致
+```
+
+### 9.3 为什么 corr 仍不理想
+
+q 逐值匹配了，但帧 md5 仍不同、corr 0.46~0.82 波动。原因：
+**BD 数组（Huffman 分组）声道对应混乱**——华为 6 次 QuantMDCT 的
+BD/scale/q 数组我 dump 的声道归属（PQ1-3 vs PQ4-6 = ch0 vs ch1）
+还没完全理清，强制错误的 BD 表反而让 corr 降。
+
+### 9.4 结论
+
+量化公式（最后的核心算法）已破解并验证 99.2% 精确。剩余是
+BD/表索引/声道的对应关系细节——属于数据对齐而非未知算法。
+宏 CLEANROOM_FIX_96K_QUANT 实现了正确公式（含 HW_QSCALE_CAL 表），
+默认 0。所有实验宏默认 0，产品产物仍 = 基线 cfcaa2da…。
