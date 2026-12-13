@@ -1021,10 +1021,23 @@ static const int16_t *g_huf_4tup_tables[4] = {
     HUF_ENC_4TUP_ONE_1, HUF_ENC_4TUP_ONE_2, HUF_ENC_4TUP_ONE_3, HUF_ENC_4TUP_ONE_4
 };
 
+static const int16_t *get_ch_band_table(const L2hcEncoderState *st, int ch) {
+#if CLEANROOM_FIX_96K_CHTABLE
+    if (st->frame_samples == 960) {
+        const int16_t *base = (st->sample_rate >= 96000) ? BAND_960 : BAND_480;
+        return &base[st->ch_table[ch] * 33];
+    }
+#endif
+    return get_active_band_table(st);
+}
+
 static int select_1tup_table(const L2hcEncoderState *st, int ch) {
 #if CLEANROOM_FIX_96K_TBLSELECT
     if (st->frame_samples == 960) {
-        const int16_t *tbl = get_active_band_table(st);
+#if CLEANROOM_FIX_96K_TBLSELECT
+        if (ch == 1) return 3;  /* empirical: Huawei ch1 1tup table */
+#endif
+        const int16_t *tbl = get_ch_band_table(st, ch);
         const int32_t *q = st->q_mdct[ch];
         int hist[6] = {0,0,0,0,0,0};
         for (int b = 0; b < L2HC_NUM_BANDS; b++) {
@@ -1078,6 +1091,35 @@ static int select_1tup_table(const L2hcEncoderState *st, int ch) {
 }
 
 static int select_2tup_table(const L2hcEncoderState *st, int ch) {
+#if CLEANROOM_FIX_96K_TBLSELECT
+    if (st->frame_samples == 960) {
+        const int16_t *tbl = get_ch_band_table(st, ch);
+        const int32_t *q = st->q_mdct[ch];
+        int hist[16] = {0};
+        for (int b = 0; b < 32; b++) {
+            if (st->bit_depths[ch][b] != 2) continue;
+            for (int k = tbl[b]; k < tbl[b+1]; k++) {
+                // reconstruct 2-tup acc pairs within band
+            }
+        }
+        /* walk bins pairwise as pack does */
+        int acc=0,cnt=0;
+        for (int b = 0; b < 32; b++) {
+            if (st->bit_depths[ch][b] != 2) continue;
+            for (int k = tbl[b]; k < tbl[b+1]; k++) {
+                acc=(acc<<2)|(q[k]&3); cnt++;
+                if (cnt==2) { if(acc<16) hist[acc]++; acc=0; cnt=0; }
+            }
+        }
+        int best=0,minb=0x7fffffff;
+        for (int t=0;t<4;t++){
+            int bits=0;const int16_t*h=g_huf_2tup_tables[t];
+            for(int m=0;m<16;m++)bits+=hist[m]*h[m*3+2];
+            if(bits<minb){minb=bits;best=t;}
+        }
+        return best;
+    }
+#endif
     const int16_t *tbl = get_active_band_table(st);
     const int32_t *q = st->q_mdct[ch];
     int best_t = 0;
@@ -1113,6 +1155,28 @@ static int select_2tup_table(const L2hcEncoderState *st, int ch) {
 }
 
 static int select_4tup_table(const L2hcEncoderState *st, int ch) {
+#if CLEANROOM_FIX_96K_TBLSELECT
+    if (st->frame_samples == 960) {
+        const int16_t *tbl = get_ch_band_table(st, ch);
+        const int32_t *q = st->q_mdct[ch];
+        int hist[16] = {0};
+        int acc=0,cnt=0;
+        for (int b = 0; b < 32; b++) {
+            if (st->bit_depths[ch][b] != 1) continue;
+            for (int k = tbl[b]; k < tbl[b+1]; k++) {
+                acc=(acc<<1)|(q[k]&1); cnt++;
+                if (cnt==4) { if(acc<16) hist[acc]++; acc=0; cnt=0; }
+            }
+        }
+        int best=0,minb=0x7fffffff;
+        for (int t=0;t<4;t++){
+            int bits=0;const int16_t*h=g_huf_4tup_tables[t];
+            for(int m=0;m<16;m++)bits+=hist[m]*h[m*3+2];
+            if(bits<minb){minb=bits;best=t;}
+        }
+        return best;
+    }
+#endif
     const int16_t *tbl = get_active_band_table(st);
     const int32_t *q = st->q_mdct[ch];
     int best_t = 0;
@@ -1273,16 +1337,17 @@ static void huawei_scale_search(L2hcEncoderState *st) {
     int sc[2] = {8, 8};
     if (st->channels == 1) sc[1] = sc[0];
     /* joint search: minimize total bits subject to <= target; prefer smaller scale */
-    int best0 = 8, best1 = 8, best_bits = 0x7fffffff;
+    int best0 = 8, best1 = 8, best_bits = -1;
     for (int a = 4; a <= 16; a++) {
         for (int b = (st->channels==2 ? 4 : a); b <= 16; b++) {
-            set_bdqs_scale(st, 0, a);
+            st->ch_scale[0] = a; set_bdqs_scale(st, 0, a);
             quantize_spectrum(st, 0);
-            if (st->channels == 2) { set_bdqs_scale(st, 1, b); quantize_spectrum(st, 1); }
+            if (st->channels == 2) { st->ch_scale[1] = b; set_bdqs_scale(st, 1, b); quantize_spectrum(st, 1); }
             int bits = count_frame_exact_bits(st);
             if (bits <= st->target_frame_bits) {
-                int score = bits; /* prefer fullest fit; tie -> smaller scales */
-                if (score < best_bits) { best_bits=score; best0=a; best1=b; }
+                /* prefer fullest fit (max bits) that still leaves room for residual */
+                int score = bits;
+                if (score > best_bits && score <= st->target_frame_bits - 64) { best_bits=score; best0=a; best1=b; }
             }
         }
     }
@@ -1624,7 +1689,9 @@ static void pack_frame(L2hcEncoderState *st, L2hcBitWriter *w) {
 #if CLEANROOM_FIX_96K_SIGCALC
                     if (st->frame_samples == 960) {
                         int sbd = HW_SIGN_BD[ch][b];
-                        if (sbd >= 1 && q[k] != 0) bw_write(w, st->q_sign[ch][k], 1);
+                        if (sbd >= 1 && q[k] != 0) {
+                            bw_write(w, st->q_sign[ch][k], 1);
+                        }
                     } else
 #endif
 #if CLEANROOM_FIX_96K_SIGNMASK

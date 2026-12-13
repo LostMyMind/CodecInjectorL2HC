@@ -726,3 +726,36 @@ dump 表只在"信号特定 bit-exact 配置"下碰巧对齐；
 
 前3朵（SF/选表/表索引/scale）已通用化并4信号验证（§25）。
 默认产物仍 = 基线 cfcaa2da…。
+
+## 27. RESBITS 攻坚 + 测试工具 bug（23:50）
+
+### 27.1 关键：测试工具被改坏（已修复）
+
+bitmatch96v2 参数化信号时误把 s_r 从 `cos(800*t)` 改成 `cos(f2*0.8*t)=cos(960*t)`，
+导致所有"DIFF"是对比两个不同信号的假象。修复（bitmatch96v3，恢复 F2R=800 默认）：
+基准 bit-exact 配置立刻恢复 DIFF=0/400。**教训：测试工具正确性先行。**
+
+### 27.2 RESBITS 真值（hook 确认，信号无关常量）
+
+- 预算固定 23bit(ch0)+26bit(ch1)（3 信号 dump 一致）
+- 内容对 3 信号完全相同 → 是常量，不是信号相关
+- ch0 实际写 24bit（hook 漏记录末尾1bit）= 表原值；ch1=26bit
+
+### 27.3 全通用配置进展（正确信号）
+
+全通用宏（ALIGN/QUANT/SELTABLE/SFCALC/SIGCALC/CHTABLE/TBLSELECT/
+CTRL/TBLORDER/INTERLEAVE/PACKTBL/T4LIMIT/SCALESEARCH/CTRL2/RESBITS）：
+- **440/1200 基准信号：DIFF=4/400，first=396（最后4字节 padding）**
+  - 前396字节完全 bit-exact
+- 330/2500：DIFF=396/400（帧头就错，scale/选表未调对）
+
+### 27.4 剩余问题
+
+1. 基准信号最后4字节：华为 `b6 e2 ee ce` vs clean `52 b5 2b 52`（padding 残留）
+2. 第二信号整体不匹配：SCALESEARCH 选值/CHTABLE 选表在新信号上待验证
+
+### 27.5 结论
+
+bit-exact 里程碑（信号特定配置）仍完好（bitmatch96v3 验证 DIFF=0）。
+全通用配置对基准信号已推进到仅差4字节；跨信号通用化仍有工作。
+默认产物仍 = 基线 cfcaa2da…。
