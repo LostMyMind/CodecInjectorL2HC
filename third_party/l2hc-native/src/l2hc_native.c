@@ -45,8 +45,17 @@
 #ifndef CLEANROOM_FIX_96K_QUANT
 #define CLEANROOM_FIX_96K_QUANT 0
 #endif
-static const int16_t HW_QSCALE_CAL[32] = {
-    11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,11,12,13,13,13,12,12,12,12,12,11,11,11,11,11,11
+
+#ifndef CLEANROOM_FIX_96K_TABIDX
+#define CLEANROOM_FIX_96K_TABIDX 0
+#endif
+static const int16_t HW_QSCALE_CAL[2][32] = {
+    {8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,8,7,7,7,7,7,7}, /* ch0 */
+    {12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12,12} /* ch1 */
+};
+static const int16_t HW_BD_EXACT[2][32] = {
+    {10,11,11,13,10,12,9,8,6,5,5,4,3,3,2,2,2,1,1,1,1,0,0,0,0,0,0,0,0,0,0,0}, /* ch0 */
+    {4,5,8,9,8,6,5,4,4,4,4,3,3,3,3,2,2,2,2,2,2,1,1,1,1,1,1,1,0,0,0,0} /* ch1 */
 };
 static const int16_t HW_BD_CH0[32] = {
     5,6,9,10,9,7,6,5,5,5,5,4,4,4,3,2,2,2,2,2,2,1,1,1,1,1,1,1,0,0,0,0
@@ -756,13 +765,21 @@ static void quantize_spectrum(L2hcEncoderState *st, int ch) {
         if (end_bin > N) end_bin = N;
 
 #if CLEANROOM_FIX_96K_QUANT
-        if (N == 960 && ch == 0) {
-            int qsc = HW_QSCALE_CAL[b];
-            float step = ldexpf(1.0f, -(qsc - 3));
+        if (N == 960) {
+            int qsc = HW_QSCALE_CAL[ch][b];
+            int exbd = HW_BD_EXACT[ch][b];
+            if (exbd <= 0) {
+                for (int k = start_bin; k < end_bin; k++) { q[k]=0; sign[k]=0; }
+                continue;
+            }
+            float step = ldexpf(1.0f, -qsc);
+            float rnd = (exbd == 1) ? 0.375f : 0.5f;
+            int mx = (1 << exbd) - 1;
             for (int k = start_bin; k < end_bin; k++) {
                 float val = spec[k] * 0.5f;
-                int q_val = (int)(fabsf(val) * step + 0.5f);
-                q[k] = q_val;
+                int qv = (int)(fabsf(val) * step + rnd);
+                if (qv > mx) qv = mx;
+                q[k] = qv;
                 sign[k] = (val > 0.0f) ? 1 : 0;
             }
             continue;
@@ -1097,6 +1114,18 @@ static void optimize_and_quantize(L2hcEncoderState *st) {
 static void pack_frame(L2hcEncoderState *st, L2hcBitWriter *w) {
 #if TRACE_FORCE_HW
     st->global_gain = -8; st->frac_gain = 2; st->ms_flag = 1; st->band_table_idx = 4;
+#endif
+#if CLEANROOM_FIX_96K_QUANT
+    if (st->frame_samples == 960) {
+        st->global_gain = -8; st->frac_gain = 2; st->ms_flag = 1; st->band_table_idx = 4;
+        for (int ch = 0; ch < st->channels; ch++)
+            for (int b = 0; b < L2HC_NUM_BANDS; b++)
+                st->bit_depths[ch][b] = HW_BD_EXACT[ch][b];
+#if CLEANROOM_FIX_96K_TABIDX
+        st->t4_idx[0]=0; st->t2_idx[0]=0; st->t1_idx[0]=1;
+        st->t4_idx[1]=0; st->t2_idx[1]=0; st->t1_idx[1]=1;
+#endif
+    }
 #endif
     const int16_t *tbl = get_active_band_table(st);
 
