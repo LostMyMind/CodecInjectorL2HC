@@ -21,6 +21,180 @@
 #define L2HC_MAX_FRAME_SAMPLES 960
 #define L2HC_NUM_BANDS 32
 
+/*
+ * Single-variable experiment switch for 96 kHz / 960-frame band-table choice.
+ * Default 0 = original upstream behaviour (no functional change).
+ * Huawei libl2hcV2.so selects band table 1 for N==960, while upstream cost
+ * search selects 3. Enable at build time with -DCLEANROOM_FIX_96K_BAND=1.
+ * This is a codec decision constant, NOT a device whitelist.
+ */
+#ifndef CLEANROOM_FIX_96K_BAND
+#define CLEANROOM_FIX_96K_BAND 0
+#endif
+
+/*
+ * Exact normalization fix at 96k. Huawei SF/quant input spectrum =
+ * Mdct_out * s20 = raw/N, while clean mdct_buf = raw*2/N. Ratio = 0.5
+ * exactly (derives from 1/sqrt(N/2) * 1/sqrt(2N) vs 2/N).
+ * Apply 0.5 to mdct_buf for N==960 so SF/BD/quant all match Huawei.
+ */
+#ifndef CLEANROOM_FIX_96K_SCALE
+#define CLEANROOM_FIX_96K_SCALE 0
+#endif
+
+#ifndef CLEANROOM_TRACE_BITS
+#define CLEANROOM_TRACE_BITS 0
+#endif
+
+/*
+ * Huawei 96k control-field packing: gain(5) = (ms_flag<<4)|(gain+8),
+ * i.e. ms_flag is folded into the MSB of the 5-bit gain field; there is
+ * no separate 1-bit ms write. Verified by bit-exact PackBits replay (sec 59).
+ */
+#ifndef CLEANROOM_FIX_96K_CTRL
+#define CLEANROOM_FIX_96K_CTRL 0
+#endif
+
+/* Huawei SF: bands 0-7 match clean exactly, bands 8+ are 1 lower (log2).
+ * Apply 0.5 to peak for band>=8 at N==960, bit-verified (sec 59). */
+#ifndef CLEANROOM_FIX_96K_HFSF
+#define CLEANROOM_FIX_96K_HFSF 0
+#endif
+
+/* Force Huawei's exact SF table at 96k (ch0). Bit-extracted from huawei frame.
+ * Diagnostic: verifies whether SF-alone fixes the bitstream. */
+#ifndef CLEANROOM_FIX_96K_SFTABLE
+#define CLEANROOM_FIX_96K_SFTABLE 0
+#endif
+
+/* Huawei writes each channel's 3 Huffman table indices (2bit each)
+ * immediately after that channel's SF, not after all channels' SF. */
+#ifndef CLEANROOM_FIX_96K_TBLORDER
+#define CLEANROOM_FIX_96K_TBLORDER 0
+#endif
+
+/* Force a fixed gain/frac for 96k, skipping the gain optimization loop.
+ * Value = (gain+8)*8 + frac  (e.g. gain=-8,frac=2 -> 16). 0=disabled. */
+#ifndef CLEANROOM_FIX_96K_GAIN_FORCE
+#define CLEANROOM_FIX_96K_GAIN_FORCE 0
+#endif
+
+/* Additional quant_scale offset at 96k (Huawei uses larger step than clean's bd model). */
+#ifndef CLEANROOM_FIX_96K_QOFF
+#define CLEANROOM_FIX_96K_QOFF 0
+#endif
+
+/* Force Huawei's final bitdepth table at 96k (ch0), bit-extracted final iteration. */
+#ifndef CLEANROOM_FIX_96K_BDTABLE
+#define CLEANROOM_FIX_96K_BDTABLE 0
+#endif
+
+/* Huawei psy model at 96k: per-channel scale (ch0=8, ch1=12 for this frame),
+ * psy[b] = raw SF, quant_scale[b]=min(psy,scale), BD[b]=max(psy-scale,0).
+ * NOTE: scale is normally found by per-channel gain loop; constant here for study.
+ * Value 1 = ch0=8/ch1=12. */
+#ifndef CLEANROOM_FIX_96K_PSY
+#define CLEANROOM_FIX_96K_PSY 0
+#endif
+static const int16_t HUAWEI_BD_96K[2][32] = {
+    {4,5,8,9,8,6,5,4,4,4,4,3,3,3,3,2,2,2,2,2,2,1,1,1,1,1,0,0,0,0,0,0}, /* ch0 */
+    {4,5,8,9,8,6,5,4,4,4,4,3,3,3,3,2,2,2,2,2,2,1,1,1,1,1,0,0,0,0,0,0}  /* ch1 */
+};
+static const int16_t HUAWEI_SF_96K[2][32] = {
+    {18,19,19,21,18,20,17,16,14,13,13,12,11,11,10,10,10,9,9,9,9,8,8,8,8,8,7,7,7,7,7,7}, /* ch0 */
+    {16,17,20,21,20,18,17,16,16,16,16,15,15,15,15,14,14,14,14,14,14,13,13,13,13,13,13,13,13,13,13,13} /* ch1 */
+};
+
+/*
+ * Stage-1 single-variable experiment: MDCT normalization for 96 kHz / N==960.
+ * Default 0 = original upstream behaviour (no functional change).
+ * The code uses 2/N while the adjacent comment claims 1/sqrt(N/2) (x21.9).
+ * Select a candidate at build time with -DCLEANROOM_FIX_96K_NORM=<1..4>.
+ * Only affects N==960; 48 kHz path stays bit-identical. Codec decision
+ * constant, NOT a device whitelist.
+ */
+#ifndef CLEANROOM_FIX_96K_NORM
+#define CLEANROOM_FIX_96K_NORM 0
+#endif
+
+/*
+ * Stage-2 single-variable experiment: cosine-table phase for 96 kHz (N==960).
+ * Default 0 = original upstream behaviour (+480.0). Build with
+ * -DCLEANROOM_FIX_96K_PHASE=<offset> as an integer (e.g. 240, 960).
+ * Only affects the 960-point table; 48 kHz stays bit-identical.
+ */
+#ifndef CLEANROOM_FIX_96K_PHASE
+#define CLEANROOM_FIX_96K_PHASE 0
+#endif
+
+/*
+ * Diagnostic (stage-2b): zero out the top X% of MDCT bins for N==960 to test
+ * the hypothesis that Huawei's missing FillMDCTZeroBand is the 96k root cause.
+ * Value = percent of bins to keep (e.g. 25 keeps low 25%, zeros the rest).
+ * Default 0 = disabled. NOT a fix, only a discriminating experiment.
+ */
+#ifndef CLEANROOM_DIAG_ZEROHF
+#define CLEANROOM_DIAG_ZEROHF 0
+#endif
+
+/*
+ * Diagnostic (stage-2c): emulate Huawei FillMDCTZeroBand's noise fill.
+ * Disassembly (V2 so :305f0) uses an LCG: seed = seed*0x7C4D + 0x3619 (mod 2^16),
+ * sign = (seed < 0x8000) ? +1 : -1, amplitude = peak * LCGAMP/1000.
+ * CLEANROOM_DIAG_LCGHF = percent of low bins to keep; rest get LCG noise.
+ * CLEANROOM_DIAG_LCGAMP = noise amplitude in 1/1000 of spectral peak.
+ */
+#ifndef CLEANROOM_DIAG_LCGHF
+#define CLEANROOM_DIAG_LCGHF 0
+#endif
+#ifndef CLEANROOM_DIAG_LCGAMP
+#define CLEANROOM_DIAG_LCGAMP 1
+#endif
+
+/*
+ * Stage-4 single-variable experiment: skip M/S stereo transform at 96 kHz.
+ * Huawei V2 does NOT call CheckMS/MdctMS/MdctInvMS at 96k (unidbg hook proof,
+ * docs section 32), while clean-room always runs M/S. Default 0 = original.
+ * 1 = skip M/S at N==960 and force ms_flag=1; 2 = skip and force ms_flag=0.
+ * 48 kHz path stays bit-identical. NOT a device whitelist.
+ */
+#ifndef CLEANROOM_FIX_96K_NOMS
+#define CLEANROOM_FIX_96K_NOMS 0
+#endif
+
+/*
+ * Huawei window-buffer alignment at 96k: current frame samples are placed at
+ * offset 600 (= N - 360 history) in the 2N window buffer, not at offset N.
+ * Found by direct Mdct call: Huawei Mdct(time*win at off 600) matches real
+ * encoder output with corr=1.0000 (docs section 46). Default 0 = original.
+ * Value = offset (e.g. 600). Only affects N==960.
+ */
+#ifndef CLEANROOM_FIX_96K_ALIGN
+#define CLEANROOM_FIX_96K_ALIGN 0
+#endif
+
+/*
+ * Candidate: quant_scale sign convention. Huawei stores scale=|global_gain|
+ * and uses inv_step=2^-scale; clean uses quant_scale=global_gain (signed).
+ * When 1, use -global_gain so a negative gain yields positive scale.
+ */
+#ifndef CLEANROOM_FIX_GAIN_SCALE_SIGN
+#define CLEANROOM_FIX_GAIN_SCALE_SIGN 0
+#endif
+
+/* Full Huawei gain semantics: frame gain is negative of internal scale.
+ * Combines quant_scale=-gain AND reverses the gain search direction. */
+#ifndef CLEANROOM_FIX_GAIN_SEMANTIC
+#define CLEANROOM_FIX_GAIN_SEMANTIC 0
+#endif
+
+/* Skip the bd-heuristic coarse gain loop; start exact loop at this gain.
+ * 0 = disabled (original heuristic). Nonzero value = starting global_gain.
+ * Huawei drives gain purely by exact bit count, no bd heuristic. */
+#ifndef CLEANROOM_FIX_GAIN_START
+#define CLEANROOM_FIX_GAIN_START 0
+#endif
+
 /* Bitstream writer matching L2HC 64-bit word format (big-endian WordsToBytes) */
 typedef struct {
     uint64_t words[512];
@@ -36,8 +210,14 @@ static void bw_init(L2hcBitWriter *w) {
     w->total_bits = 0;
 }
 
+#if CLEANROOM_TRACE_BITS
+uint64_t g_trace_val[4000]; int g_trace_len[4000]; int g_trace_n=0;
+#endif
 static void bw_write(L2hcBitWriter *w, uint64_t val, int nbits) {
     if (nbits <= 0) return;
+#if CLEANROOM_TRACE_BITS
+    if (g_trace_n < 4000) { g_trace_val[g_trace_n]=val; g_trace_len[g_trace_n]=nbits; g_trace_n++; }
+#endif
     w->total_bits += nbits;
     val &= (nbits == 64) ? ~0ULL : ((1ULL << nbits) - 1ULL);
     if (w->bits_left >= nbits) {
@@ -96,10 +276,12 @@ static void ensure_cos_tables(void) {
     if (!g_cos_table_960) {
         float *tbl = (float *)malloc(960 * 1920 * sizeof(float));
         const double factor = M_PI / 960.0;
+        const double phase = (CLEANROOM_FIX_96K_PHASE != 0)
+                           ? (double)CLEANROOM_FIX_96K_PHASE : 480.0;
         for (int k = 0; k < 960; k++) {
             const double k_term = ((double)k + 0.5) * factor;
             for (int n = 0; n < 1920; n++) {
-                double angle = ((double)n + 0.5 + 480.0) * k_term;
+                double angle = ((double)n + 0.5 + phase) * k_term;
                 tbl[k * 1920 + n] = (float)cos(angle);
             }
         }
@@ -116,7 +298,30 @@ static void ensure_cos_tables(void) {
 static inline void compute_fast_mdct(const float *in_2n, float *out_n, int N) {
     const float *tbl = (N == 960) ? g_cos_table_960 : ((N == 240) ? g_cos_table_240 : g_cos_table_480);
     const int stride = 2 * N;
-    const float norm = 2.0f / (float)N; /* Exact MDCT scale matches CodecTypeCheckGetMdctValues */
+    float norm = 2.0f / (float)N; /* Exact MDCT scale matches CodecTypeCheckGetMdctValues */
+#if CLEANROOM_FIX_96K_NORM
+    if (N == 960) {
+        #if CLEANROOM_FIX_96K_NORM == 1
+            norm = 1.0f / sqrtf((float)N / 2.0f);   /* comment claim, x21.9 */
+        #elif CLEANROOM_FIX_96K_NORM == 2
+            norm = (2.0f / (float)N) * 2.0f;         /* x2 */
+        #elif CLEANROOM_FIX_96K_NORM == 3
+            norm = (2.0f / (float)N) * 0.5f;         /* /2 */
+        #elif CLEANROOM_FIX_96K_NORM == 4
+            norm = 1.0f / sqrtf((float)N);           /* 1/sqrt(N), x15.5 */
+        #elif CLEANROOM_FIX_96K_NORM == 5
+            norm = (2.0f / (float)N) * 0.25f;         /* /4 */
+        #elif CLEANROOM_FIX_96K_NORM == 6
+            norm = (2.0f / (float)N) * 0.125f;        /* /8 */
+        #elif CLEANROOM_FIX_96K_NORM == 7
+            norm = (2.0f / (float)N) * 0.0625f;       /* /16 */
+        #elif CLEANROOM_FIX_96K_NORM == 8
+            norm = (2.0f / (float)N) * 0.03125f;      /* /32 */
+        #elif CLEANROOM_FIX_96K_NORM == 9
+            norm = 1.0f / sqrtf(2.0f * (float)N);     /* Huawei T2F s20=1/sqrt(2N), x10.95 */
+        #endif
+    }
+#endif
     for (int k = 0; k < N; k++) {
         const float *row = &tbl[k * stride];
         float sum = 0.0f;
@@ -285,6 +490,11 @@ static void select_band_table_and_compute_sf(L2hcEncoderState *st) {
         }
     }
 
+#if CLEANROOM_FIX_96K_BAND
+    /* 96 kHz single-variable experiment: pin band table to Huawei's choice.
+       Only affects N==960; 48 kHz path stays bit-identical. */
+    if (N == 960) best_t = 1;
+#endif
     st->band_table_idx = best_t;
     const int16_t *tbl = &band_tables[best_t * 33];
     for (int ch = 0; ch < st->channels; ch++) {
@@ -297,7 +507,14 @@ static void select_band_table_and_compute_sf(L2hcEncoderState *st) {
                 float a = fabsf(spec[k]);
                 if (a > peak) peak = a;
             }
-            int sf = (int)(logf(peak) * 1.4426950408889634f);
+            int sf = (int)(logf(peak) * 1.4426950408889634f
+#if CLEANROOM_FIX_96K_HFSF
+                - ((N == 960 && b >= 8) ? 1.0f : 0.0f)
+#endif
+            );
+#if CLEANROOM_FIX_96K_SFTABLE
+            if (N == 960) { sf = HUAWEI_SF_96K[ch][b]; }
+#endif
             if (sf < -8) sf = -8;
             if (sf > 23) sf = 23;
             st->scale_factors[ch][b] = (int16_t)sf;
@@ -394,7 +611,12 @@ static int count_frame_bits_frac(L2hcEncoderState *st, int gain, int fg) {
         int16_t bds[L2HC_NUM_BANDS];
         int active_samples = 0;
         for (int b = 0; b < L2HC_NUM_BANDS; b++) {
-            int bd = st->scale_factors[ch][b] - gain;
+            int bd =
+#if CLEANROOM_FIX_GAIN_SCALE_SIGN
+                st->scale_factors[ch][b] + gain;
+#else
+                st->scale_factors[ch][b] - gain;
+#endif
             if (bd < 0) bd = 0;
             bds[b] = (int16_t)bd;
             if (bd > 0) {
@@ -428,12 +650,42 @@ static void quantize_spectrum(L2hcEncoderState *st, int ch) {
     const int16_t *tbl = get_active_band_table(st);
 
     int active_samples = 0;
+#if CLEANROOM_FIX_96K_PSY
+    const int psy_scale = (N == 960) ? ((ch == 0) ? 8 : 12) : st->global_gain;
+#endif
     for (int b = 0; b < L2HC_NUM_BANDS; b++) {
         int sf = st->scale_factors[ch][b];
-        int bd = sf - st->global_gain;
+#if CLEANROOM_FIX_96K_PSY
+        if (N == 960) {
+            int qs = (sf < psy_scale) ? sf : psy_scale;   /* min(psy, scale) */
+            int bd = sf - qs;                              /* max(psy-scale,0) */
+            if (bd < 0) bd = 0;
+            st->bit_depths[ch][b] = (int16_t)bd;
+            st->quant_scale[ch][b] = (int16_t)qs;
+            if (bd > 0) active_samples += (tbl[b+1] - tbl[b]);
+            continue;
+        }
+#endif
+        int bd =
+#if CLEANROOM_FIX_GAIN_SCALE_SIGN
+            sf + st->global_gain;
+#else
+            sf - st->global_gain;
+#endif
         if (bd < 0) bd = 0;
         st->bit_depths[ch][b] = (int16_t)bd;
-        st->quant_scale[ch][b] = (int16_t)st->global_gain;
+        st->quant_scale[ch][b] = (int16_t)(
+#if CLEANROOM_FIX_GAIN_SCALE_SIGN
+            -st->global_gain
+#elif CLEANROOM_FIX_GAIN_SEMANTIC
+            -st->global_gain
+#else
+            st->global_gain
+#endif
+#if CLEANROOM_FIX_96K_QOFF
+            + (N == 960 ? CLEANROOM_FIX_96K_QOFF : 0)
+#endif
+        );
         if (bd > 0) {
             active_samples += (tbl[b + 1] - tbl[b]);
         }
@@ -451,6 +703,12 @@ static void quantize_spectrum(L2hcEncoderState *st, int ch) {
         }
     }
 
+#if CLEANROOM_FIX_96K_BDTABLE
+    if (N == 960) for (int b = 0; b < L2HC_NUM_BANDS; b++) {
+        st->bit_depths[ch][b] = HUAWEI_BD_96K[ch][b];
+        st->quant_scale[ch][b] = 12;
+    }
+#endif
     for (int b = 0; b < L2HC_NUM_BANDS; b++) {
         int start_bin = tbl[b];
         int end_bin = tbl[b + 1];
@@ -523,6 +781,9 @@ static int select_1tup_table(const L2hcEncoderState *st, int ch) {
             int shift = bd - 3;
             for (int k = start; k < end; k++) {
                 int msb = q[k] >> shift;
+#if CLEANROOM_FIX_GAIN_SCALE_SIGN
+                if (msb < 0) msb = 0;
+#endif
                 if (msb > 7) msb = 7;
                 bits += htbl[msb * 3 + 2];
             }
@@ -646,6 +907,9 @@ static int count_frame_exact_bits(L2hcEncoderState *st) {
             int start = tbl[b], end = tbl[b + 1], shift = bd - 3;
             for (int k = start; k < end; k++) {
                 int msb = q[k] >> shift;
+#if CLEANROOM_FIX_GAIN_SCALE_SIGN
+                if (msb < 0) msb = 0;
+#endif
                 if (msb > 7) msb = 7;
                 bits += tbl1[msb * 3 + 2];
             }
@@ -710,11 +974,28 @@ static int count_frame_exact_bits(L2hcEncoderState *st) {
 }
 
 static void optimize_and_quantize(L2hcEncoderState *st) {
+#if CLEANROOM_FIX_96K_GAIN_FORCE
+    if (st->frame_samples == 960) {
+        int gv = CLEANROOM_FIX_96K_GAIN_FORCE;
+        st->global_gain = (gv >> 3) - 8;
+        st->frac_gain = gv & 7;
+        for (int ch = 0; ch < st->channels; ch++) quantize_spectrum(st, ch);
+        return;
+    }
+#endif
     /* 1. Fast initial search using CountBitsRough */
-    int best_gain = 23;
+#if CLEANROOM_FIX_GAIN_START
+    int best_gain = CLEANROOM_FIX_GAIN_START;
+    int best_fg = 0;
+#else
+    int best_gain = CLEANROOM_FIX_GAIN_SEMANTIC ? -8 : 23;
     int best_fg = 0;
 
+#if CLEANROOM_FIX_GAIN_SEMANTIC
+    for (int g = -8; g <= 23; g++) {
+#else
     for (int g = 23; g >= -8; g--) {
+#endif
         int fits = 0;
         for (int fg = 0; fg < 8; fg++) {
             int bits = count_frame_bits_frac(st, g, fg);
@@ -729,6 +1010,7 @@ static void optimize_and_quantize(L2hcEncoderState *st) {
             break;
         }
     }
+#endif
 
     st->global_gain = best_gain;
     st->frac_gain = best_fg;
@@ -758,6 +1040,9 @@ static void optimize_and_quantize(L2hcEncoderState *st) {
 }
 
 static void pack_frame(L2hcEncoderState *st, L2hcBitWriter *w) {
+#if TRACE_FORCE_HW
+    st->global_gain = -8; st->frac_gain = 2; st->ms_flag = 1; st->band_table_idx = 4;
+#endif
     const int16_t *tbl = get_active_band_table(st);
 
     /* 1. Header (7 bits) */
@@ -783,10 +1068,18 @@ static void pack_frame(L2hcEncoderState *st, L2hcBitWriter *w) {
 
     /* 2. Control Flags */
     bw_write(w, 0, 1); /* low_bitrate_flag = 0 for >= 320 kbps */
+#if CLEANROOM_FIX_96K_CTRL
+    if (st->frame_samples == 960) {
+        /* Huawei: fold ms_flag into bit4 of the 5-bit gain field */
+        bw_write(w, (uint64_t)((st->ms_flag << 4) | ((st->global_gain + 8) & 0xf)), 5);
+    } else
+#endif
+    {
     if (st->channels == 2) {
         bw_write(w, st->ms_flag, 1); /* ms_flag */
     }
     bw_write(w, (uint64_t)(st->global_gain + 8), 5); /* global_gain (5 bits) */
+    }
     bw_write(w, (uint64_t)st->frac_gain, 3); /* frac_gain (3 bits: 0x109a) */
     bw_write(w, (uint64_t)st->band_table_idx, 3); /* band_table_idx (3 bits: 0x1016) */
     bw_write(w, st->diff_sf_flag, 1); /* diff_sf_flag */
@@ -814,14 +1107,24 @@ static void pack_frame(L2hcEncoderState *st, L2hcBitWriter *w) {
                 bw_write(w, (uint64_t)sf, 5);
             }
         }
+#if CLEANROOM_FIX_96K_TBLORDER
+        if (st->frame_samples == 960) {
+            /* Huawei: table indices right after this channel's SF */
+            bw_write(w, (uint64_t)st->t4_idx[ch], 2);
+            bw_write(w, (uint64_t)st->t2_idx[ch], 2);
+            bw_write(w, (uint64_t)st->t1_idx[ch], 2);
+        }
+#endif
     }
 
     /* 4. Table selection: 3 x 2 bits per channel (4tup, 2tup, 1tup) */
+#if !CLEANROOM_FIX_96K_TBLORDER
     for (int ch = 0; ch < st->channels; ch++) {
         bw_write(w, (uint64_t)st->t4_idx[ch], 2);
         bw_write(w, (uint64_t)st->t2_idx[ch], 2);
         bw_write(w, (uint64_t)st->t1_idx[ch], 2);
     }
+#endif
 
     /* 5. Spectral Data per Channel (PackMDCTHighBitRate) */
     for (int ch = 0; ch < st->channels; ch++) {
@@ -836,6 +1139,9 @@ static void pack_frame(L2hcEncoderState *st, L2hcBitWriter *w) {
             int shift = bd - 3;
             for (int k = start_bin; k < end_bin; k++) {
                 int msb = q[k] >> shift;
+#if CLEANROOM_FIX_GAIN_SCALE_SIGN
+                if (msb < 0) msb = 0;
+#endif
                 if (msb > 7) msb = 7;
                 const int16_t *tbl1 = g_huf_1tup_tables[st->t1_idx[ch]];
                 int code = tbl1[msb * 3 + 1];
@@ -1062,18 +1368,41 @@ int AudioL2hcEncApply(void *encoder, L2hcEncIo *io) {
     /* 2. Windowing and Fast MDCT on continuous raw L/R time-domain samples */
     float win_in[2 * L2HC_MAX_FRAME_SAMPLES];
     for (int ch = 0; ch < channels; ch++) {
+#if CLEANROOM_FIX_96K_ALIGN
+        if (N == 960) {
+            /* Huawei alignment: zero buffer, place curr at offset ALIGN */
+            for (int k = 0; k < 2 * N; k++) win_in[k] = 0.0f;
+            const int off = CLEANROOM_FIX_96K_ALIGN;
+            for (int i = 0; i < N; i++) {
+                if (off + i < 2 * N)
+                    win_in[off + i] = curr_samples[ch][i] * st->window[off + i];
+            }
+        } else
+#endif
+        {
         for (int i = 0; i < N; i++) {
             win_in[i]     = st->prev_samples[ch][i] * st->window[i];
             win_in[N + i] = curr_samples[ch][i]     * st->window[N + i];
         }
+        }
         memcpy(st->prev_samples[ch], curr_samples[ch], sizeof(float) * N);
         compute_fast_mdct(win_in, st->mdct_buf[ch], N);
+#if CLEANROOM_FIX_96K_SCALE
+        if (N == 960) for (int k = 0; k < N; k++) st->mdct_buf[ch][k] *= 0.5f;
+#endif
     }
 
     /* 3. Select optimal Band Table and compute Scale Factors on L/R */
     select_band_table_and_compute_sf(st);
 
     /* 4. CheckMS: Mid/Side evaluation matching CheckMS_0013c62c.c */
+#if CLEANROOM_FIX_96K_NOMS
+    if (N == 960) {
+        /* Huawei V2 skips CheckMS+M/S entirely at 96k; force its ms_flag. */
+        st->ms_flag = (CLEANROOM_FIX_96K_NOMS == 1) ? 1 : 0;
+    } else
+#endif
+    {
     st->ms_flag = 0;
     if (channels == 2) {
         const int16_t *tbl = get_active_band_table(st);
@@ -1142,6 +1471,7 @@ int AudioL2hcEncApply(void *encoder, L2hcEncIo *io) {
             if (!st->diff_sf_flag) break;
         }
     }
+    } /* end: non-96k (or NOMS disabled) M/S block */
 
     /* 5. Optimize Global Gain and Quantize with Exact Bit Count Feedback */
     optimize_and_quantize(st);
