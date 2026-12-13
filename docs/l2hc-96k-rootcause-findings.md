@@ -339,3 +339,25 @@ ch0 全部 + ch1 的 control/SF/表索引/1tup-MSB/2tup/4tup 完全匹配。
 ch1 的 1tup MSB/LSB PASS 切换点不同。属打包层最后细节。
 
 所有宏默认 0，产品产物 = 基线 cfcaa2da…。
+
+## 15. ch1 量化修复（00:20）：prefix 1054/1492
+
+### 15.1 根因
+
+1. ch1 BD 表尾部错误：华为 POSTQ#5 BDFULL 中 band21-27 全是1（7个），
+   我之前只用了5个。修正 HW_BD_EXACT/PACK_BD ch1。
+2. **量化 band 边界错误**：华为 ch1 量化用 PACKTBL 的 per-channel
+   START/LIMIT（与 ch0/table4 不同）。之前用 table4 导致 bin135 等
+   落在错误 band，BD clamp 失效。QUANT 宏改用 HW_PACK_START/LIMIT[ch]。
+
+### 15.2 验证
+
+用华为 ch1 spec + 修正 BD + PACKTBL 边界 + BD-aware rounding：
+ch1 q **960/960 逐值匹配华为**（diffs=0）。两声道量化全部解决。
+
+### 15.3 结果
+
+bit-exact prefix 933 → 1054（1303/1492）。bit2762 后差异：
+华为进入 ch1 sign 区，clean 仍在写 4tup——ch1 sign 边界细节。
+
+默认产物 = 基线 cfcaa2da…，所有宏默认 0。
