@@ -154,6 +154,8 @@ process. It opens it as stereo float at the session rate, with 864 frames.
 | `SSC_QUALITY_STATE` (`mode`) | Bluetooth → Settings | sender package |
 | `SYSTEM_EFFECT` (`spatial`) | Bluetooth → system server | sender package |
 | `BUDS_EFFECT_PAGE` (ordered; result: PendingIntent `page`) | Settings → Buds manager | sender package; the answer's creator package |
+| `BUDS_CONTROL` (`spatial`, `head_tracking`), `BUDS_STATE_QUERY` | Security app → Buds manager | sender package |
+| `BUDS_STATE` (`spatial`, `head_tracking`) | Buds manager → Security app | sender package |
 | `SELECT_CODEC --ei index <n>`, `SPATIAL_ON`, `SPATIAL_OFF` | adb → Bluetooth | `android.permission.DUMP` |
 
 All actions are prefixed `io.github.wxxsfxyzm.codecinjector.action.`. Identity comes from
@@ -240,8 +242,14 @@ system Spatializer render to software A2DP. It adds a spatializer mix port to th
 software module, gives each output its own started Bluetooth proxy, mixes the two outputs into the
 one Bluetooth stream, and forwards the head pose CodecInjector sends to its Dolby Spatializer
 instance to the system Spatializer. In the Bluetooth process, `NativeBridge` bypasses the Dolby
-stage while `Spatializer.isEnabled() && isAvailable()`. `SoundEffectEntry` (Settings, Buds
-managers, system server) and `SecurityEffectGuard` (Security app) hand the sound effect controls to
-the Buds manager while SSC is active. `SystemEffectLink` (system server) maps
-the earbuds' spatial audio switch to HyperOS' `AudioEffectCenter` on the Bluetooth route. See
-[spatializer.md](spatializer.md).
+stage while `Spatializer.isEnabled() && isAvailable()`. Everything that touches HyperOS' sound
+effect first checks `SystemSpatializer.canRender` (the audio policy can route a spatializer output
+to the device), so without the module HyperOS' controls are left alone:
+- `SystemEffectLink` (system server) maps the earbuds' spatial audio setting (Buds 360 audio,
+  AirPods mode) to HyperOS' `AudioEffectCenter` on the Bluetooth route.
+- `SoundEffectEntry` (Settings, Buds managers, system server), `SecurityEffectGuard` and
+  `SecurityBudsPanel` (Security app) hand the sound effect controls to the Buds manager while SSC
+  is active, and `BudsController` (Buds manager) sets its switches through its own controller
+  service.
+
+See [spatializer.md](spatializer.md).

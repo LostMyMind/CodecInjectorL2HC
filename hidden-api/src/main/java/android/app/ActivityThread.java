@@ -17,4 +17,8 @@ public final class ActivityThread {
     public Application getApplication() {
         throw new RuntimeException("Stub!");
     }
+
+    // getSystemContext() is deliberately not declared: it returns the package-private
+    // android.app.ContextImpl, which code outside the framework may not reference
+    // (IllegalAccessError). Callers invoke it reflectively and keep the result as a Context.
 }

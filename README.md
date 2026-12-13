@@ -52,15 +52,18 @@ Tested with Galaxy Buds4 Pro and AirPods Pro 3.
   `spatializer-zn/` (Zygisk Next, audio HAL only), HyperOS' own Spatializer also renders to these
   software codecs. Multichannel content such as Dolby Atmos 7.1.4 from Apple Music is then rendered
   before any downmix, the earbuds' head pose drives it, and HyperOS' Dolby and MiSound effects
-  apply. The module's own Dolby stage steps aside while the system Spatializer is active, and the
-  earbuds' spatial audio switch selects the matching HyperOS sound effect. See
+  apply. The module's own Dolby stage steps aside while the system Spatializer is active. The
+  earbuds' spatial audio setting selects the matching HyperOS sound effect (on: Dolby, off:
+  original sound): the Galaxy Buds manager's 360 audio switch, or the AirPods page's mode. See
   [docs/spatializer.md](docs/spatializer.md).
-- **The Galaxy Buds manager owns the sound effect, as on One UI.** While SSC is in use, the 360
-  audio switch selects HyperOS' sound effect (on: Dolby, off: original sound), and:
+- **The Galaxy Buds manager owns the sound effect, as on One UI** (with `spatializer-zn`, while
+  SSC is in use):
   - **Settings:** Sound → Sound quality and effects says "正在使用 Galaxy Buds 音效" and opens the
     Buds manager's Sound quality and effects page instead of MiSound.
-  - **Security app:** the video toolbox floating window greys out its Dolby, surround and
-    immersive sound buttons.
+  - **Security app, video toolbox floating window:** the Dolby button is hidden, and Sound
+    enhancement (音效增强) shows the Buds' 360 audio and head tracking switches, set through the
+    Buds manager.
+  - Without `spatializer-zn`, HyperOS' own sound effect controls are left alone.
 
 ### Android Settings
 
@@ -102,8 +105,8 @@ Enable the module in LSPosed with the scope:
 | `com.samsung.accessory.budsunitemgr` | Galaxy Buds4 / Buds4 Pro manager: head tracking and switches |
 | `com.samsung.accessory.paranmgr` | Galaxy Buds3 Pro manager: head tracking and switches (not yet verified with the earbuds) |
 | `com.xiaomi.bluetooth` | AirPods head tracking |
-| `system` (System Framework) | the earbuds' spatial audio switch drives HyperOS' sound effect; the Settings sound effects entry may open the Buds manager's page |
-| `com.miui.securitycenter` | the video toolbox's sound effect buttons are greyed out while SSC is in use |
+| `system` (System Framework) | the earbuds' spatial audio setting drives HyperOS' sound effect; the Settings sound effects entry may open the Buds manager's page |
+| `com.miui.securitycenter` | the video toolbox floating window: Dolby hidden, the Buds' 360 audio and head tracking in Sound enhancement |
 
 Then restart Bluetooth, the Galaxy Buds manager and `com.xiaomi.bluetooth` (or reboot). LSPosed
 does not add new scope entries to a module that is already enabled: after an update that adds one,

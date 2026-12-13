@@ -1,31 +1,42 @@
 # Changelog
 
-## Unreleased
+## 1.0.6 (2026-12-14)
+
+**HyperOS' own Spatializer on CodecInjector's codecs**, with the optional `spatializer-zn` KernelSU
+module, and the earbuds' spatial audio setting in charge of HyperOS' sound effect.
 
 - **System Spatializer on software Bluetooth** (optional KernelSU module `spatializer-zn/`,
   Zygisk Next, audio HAL only). HyperOS' Spatializer normally reaches only offloaded Bluetooth;
   the module lets it render to CodecInjector's software codecs:
   - **Rendering:** multichannel content such as Apple Music's Dolby Atmos (7.1.4) is rendered
     before any downmix (`isSpatialized=true`), and HyperOS' Dolby and MiSound effects apply.
-  - **Head tracking:** the earbuds' head pose drives the system Spatializer.
-  - **Two outputs on one stream:** the module gives each output its own Bluetooth proxy. It mixes
-    the two outputs into the one stream, so notifications play over music and switching sound
-    effects does not interrupt the stream.
-  - Verified with Galaxy Buds4 Pro over SSC.
-- **No double rendering.** While the system Spatializer is active, the module's own Dolby stage
+  - **Head tracking:** the earbuds' head pose (Galaxy Buds and AirPods) drives the system
+    Spatializer.
+  - **Two outputs on one stream:** each output gets its own Bluetooth proxy, and the two are mixed
+    into the one stream, so notifications play over music and switching sound effects does not
+    interrupt the stream.
+  - Verified with Galaxy Buds4 Pro over SSC and AirPods Pro 3 over AAC-ELD.
+- **No double rendering.** While the system Spatializer is active, CodecInjector's own Dolby stage
   passes audio through and only supplies the head pose. When the Spatializer goes off, it takes
   over again.
-- **The earbuds' spatial audio switch drives HyperOS' sound effect** (new `System Framework`
-  scope): on selects Dolby, off selects original sound. It acts only while Bluetooth is the media
-  route, and errors in system server are caught and only logged.
+- **The earbuds' spatial audio setting drives HyperOS' sound effect** (new `System Framework`
+  scope): the Galaxy Buds manager's 360 audio switch, or the mode on HyperOS' AirPods page. On
+  selects Dolby, off selects original sound. HyperOS keeps one effect for all Bluetooth devices, so
+  each device's own setting is applied again when its stream starts.
 - **Galaxy Buds own the sound effect while SSC is in use, as on One UI:**
   - **Settings:** the Sound page's "音质音效" entry says "正在使用 Galaxy Buds 音效" and opens the
     Buds manager's Sound quality and effects page (360 audio) instead of MiSound. With no Buds
     manager running it opens MiSound as before.
-  - **Security app** (new scope `com.miui.securitycenter`): the video toolbox floating window's
-    Dolby, surround and immersive sound buttons are greyed out.
-  - LSPosed does not add new scope entries to an enabled module: tick `System Framework` and the
-    Security app by hand.
+  - **Security app** (new scope `com.miui.securitycenter`), video toolbox floating window: the
+    Dolby button is hidden; Sound enhancement (音效增强) shows the Buds' **360 音频** and
+    **头部跟踪** switches, which set the Buds manager's own switches (its page and the earbuds
+    stay in step). The other effect switches there are blocked.
+- **Without `spatializer-zn` nothing changes:** the sound effect link, the Settings entry and the
+  Security app's changes apply only when the system Spatializer can render to the earbuds (asked
+  of the audio policy); otherwise CodecInjector's own Dolby stage renders and HyperOS' sound effect
+  controls are left alone, as in 1.0.5.
+- LSPosed does not add new scope entries to an enabled module: tick `System Framework` and the
+  Security app (`com.miui.securitycenter`) by hand.
 
 ## 1.0.5 (2026-11-26)
 

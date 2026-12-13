@@ -68,7 +68,8 @@ public final class SscFeature implements CodecFeature {
     @Override public void onPackage(XposedInterface xposed, XposedModuleInterface.PackageReadyParam param) {
         if (SecurityEffectGuard.PACKAGE.equals(param.getPackageName())) {
             try {
-                SecurityEffectGuard.install(xposed, param.getClassLoader());
+                SecurityEffectGuard.install(xposed, param.getApplicationInfo().sourceDir,
+                        param.getClassLoader());
             } catch (Throwable error) {
                 Log.e("CodecInjectorSecurity", "stage=effect_guard error=" + error);
             }
@@ -83,6 +84,7 @@ public final class SscFeature implements CodecFeature {
         }
         try {
             SoundEffectEntry.installManager();
+            BudsController.install();
         } catch (Throwable error) {
             BudsLog.e("stage=effect_entry error=" + error);
         }
@@ -129,14 +131,26 @@ public final class SscFeature implements CodecFeature {
                 }
                 budsSpatial = intent.getBooleanExtra(BudsSettingsBridge.EXTRA_ENABLED, true);
                 NativeBridge.setSpatial(budsSpatial);
-                SystemEffectLink.send(ctx, budsSpatial);
+                // HyperOS' sound effect only follows the switch while the Buds are the SSC device.
+                try {
+                    BluetoothDevice active = host.activeDevice();
+                    if (active != null && CODEC.matches(host.codecStatus(active).getCodecConfig())) {
+                        SystemEffectLink.send(ctx, budsSpatial, active.getAddress());
+                    }
+                } catch (Exception error) {
+                    log("stage=buds_spatial active=" + error.getClass().getSimpleName());
+                }
             }
         }, new IntentFilter(BudsSettingsBridge.ACTION_SPATIAL), null, host.handler,
                 Context.RECEIVER_EXPORTED);
         host.addCodecListener((device, status) -> {
             Boolean spatial = budsSpatial;
             if (spatial != null && CODEC.matches(status.getCodecConfig())) {
-                host.handler.post(() -> NativeBridge.setSpatial(spatial));
+                host.handler.post(() -> {
+                    NativeBridge.setSpatial(spatial);
+                    // HyperOS keeps one effect for all Bluetooth devices: apply the Buds' own.
+                    SystemEffectLink.send(host.context, spatial, device.getAddress());
+                });
             }
         });
         registerUhq(host);

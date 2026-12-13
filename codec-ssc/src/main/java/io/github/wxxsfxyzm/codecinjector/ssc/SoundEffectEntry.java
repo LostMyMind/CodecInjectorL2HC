@@ -145,6 +145,8 @@ final class SoundEffectEntry {
         receiverRegistered = true;
         IntentFilter filter = new IntentFilter();
         // BluetoothA2dp.ACTION_CODEC_CONFIG_CHANGED and ACTION_ACTIVE_DEVICE_CHANGED (hidden).
+        // Exported: these are protected broadcasts sent by the Bluetooth uid, which a
+        // not-exported receiver of another uid never gets; only the system can send them.
         filter.addAction("android.bluetooth.a2dp.profile.action.CODEC_CONFIG_CHANGED");
         filter.addAction("android.bluetooth.a2dp.profile.action.ACTIVE_DEVICE_CHANGED");
         filter.addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED);
@@ -153,7 +155,7 @@ final class SoundEffectEntry {
             @Override public void onReceive(Context ctx, Intent intent) {
                 refresh();
             }
-        }, filter, null, new Handler(Looper.getMainLooper()), Context.RECEIVER_NOT_EXPORTED);
+        }, filter, null, new Handler(Looper.getMainLooper()), Context.RECEIVER_EXPORTED);
     }
 
     /** Asks each manager in turn for its sound effect page; falls back to the entry's intent. */

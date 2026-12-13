@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.media.audiofx.AudioEffectCenter;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.util.Log;
@@ -14,8 +15,9 @@ import java.lang.reflect.Method;
 
 /**
  * The sound effect buttons of HyperOS' Security app (the video toolbox floating window: Dolby,
- * surround, immersive sound). While SSC is active the Galaxy Buds manager's 360 audio switch owns
- * the sound effect (see SoundEffectEntry), so in the Security app's processes:
+ * surround, immersive sound). While the Galaxy Buds own the sound effect (SSC with the system
+ * Spatializer, see SscActive), their manager's 360 audio switch is the control, so in the
+ * Security app's processes:
  * <ul>
  *   <li>AudioEffectCenter.isEffectAvailable reports every effect unavailable, which greys the
  *       buttons out (the toolbox enables each button from it);</li>
@@ -27,21 +29,33 @@ import java.lang.reflect.Method;
 final class SecurityEffectGuard {
     static final String PACKAGE = "com.miui.securitycenter";
     private static final String TAG = "CodecInjectorSecurity";
-    private static final String CENTER = "android.media.audiofx.AudioEffectCenter";
     private static volatile boolean active;
     private static Handler handler;
 
     private SecurityEffectGuard() {
     }
 
-    static void install(XposedInterface xposed, ClassLoader loader) throws ReflectiveOperationException {
-        Class<?> center = Class.forName(CENTER, false, loader);
-        Method available = center.getMethod("isEffectAvailable", String.class);
-        Method set = center.getMethod("setEffectActive", String.class, boolean.class);
+    static boolean active() {
+        return active;
+    }
+
+    static void install(XposedInterface xposed, String apkPath, ClassLoader loader)
+            throws ReflectiveOperationException {
+        Method available = AudioEffectCenter.class.getMethod("isEffectAvailable", String.class);
+        Method set = AudioEffectCenter.class.getMethod("setEffectActive", String.class, boolean.class);
         xposed.hook(available).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                 .intercept(chain -> active ? Boolean.FALSE : chain.proceed());
         xposed.hook(set).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                 .intercept(chain -> {
+                    // A switch is rare: answer it from the current state, not only the cache.
+                    Context context = ActivityThread.currentApplication();
+                    if (context != null) {
+                        try {
+                            active = SscActive.query(context, null);
+                        } catch (Throwable error) {
+                            Log.e(TAG, "stage=effect_guard event=query_failed error=" + error);
+                        }
+                    }
                     if (!active) return chain.proceed();
                     Log.w(TAG, "stage=effect_guard event=blocked effect=" + chain.getArg(0)
                             + " active=" + chain.getArg(1));
@@ -63,11 +77,18 @@ final class SecurityEffectGuard {
             }
         });
         Log.w(TAG, "stage=effect_guard event=installed");
+        try {
+            SecurityBudsPanel.install(xposed, apkPath, loader);
+        } catch (Throwable error) {
+            Log.e(TAG, "stage=buds_panel error=" + error);
+        }
     }
 
     private static void register(Context context) {
         IntentFilter filter = new IntentFilter();
         // BluetoothA2dp.ACTION_CODEC_CONFIG_CHANGED and ACTION_ACTIVE_DEVICE_CHANGED (hidden).
+        // Exported: these are protected broadcasts sent by the Bluetooth uid, which a
+        // not-exported receiver of another uid never gets; only the system can send them.
         filter.addAction("android.bluetooth.a2dp.profile.action.CODEC_CONFIG_CHANGED");
         filter.addAction("android.bluetooth.a2dp.profile.action.ACTIVE_DEVICE_CHANGED");
         filter.addAction("android.bluetooth.a2dp.profile.action.CONNECTION_STATE_CHANGED");
@@ -76,7 +97,7 @@ final class SecurityEffectGuard {
             @Override public void onReceive(Context ctx, Intent intent) {
                 refresh(context);
             }
-        }, filter, null, handler, Context.RECEIVER_NOT_EXPORTED);
+        }, filter, null, handler, Context.RECEIVER_EXPORTED);
         refresh(context);
     }
 
@@ -86,6 +107,7 @@ final class SecurityEffectGuard {
                 boolean now = SscActive.query(context, () -> refresh(context));
                 if (now != active) Log.w(TAG, "stage=effect_guard event=state buds_effects=" + now);
                 active = now;
+                if (now) SecurityBudsPanel.onOwned(context, handler);
             } catch (Throwable error) {
                 Log.e(TAG, "stage=effect_guard event=refresh_failed error=" + error);
             }

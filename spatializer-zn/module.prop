@@ -1,6 +1,6 @@
 id=codecinjector-spatializer
 name=CodecInjector Spatializer
-version=1.0
-versionCode=1
+version=1.0.6
+versionCode=131
 author=wxxsfxyzm
 description=Lets the system Spatializer (Dolby, multichannel, head tracking) render to software Bluetooth A2DP, where CodecInjector's codecs run. Zygisk Next module for the audio HAL of HyperOS 4.

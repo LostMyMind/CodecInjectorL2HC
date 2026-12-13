@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.media.AudioManager;
+import android.media.audiofx.AudioEffectCenter;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.SystemProperties;
@@ -14,11 +15,17 @@ import android.util.Log;
 import java.lang.reflect.Method;
 
 /**
- * Links the earbuds' spatial audio switch to HyperOS' sound effect for the Bluetooth route: on
- * selects Dolby (the system Spatializer renders, which the bt-spatial-zn module makes possible on
- * software A2DP), off lets HyperOS fall back as when Dolby is switched off by hand.
- *
- * The Bluetooth process sends the switch; system server, where HyperOS' AudioEffectCenter runs
+ * Links the earbuds' spatial audio setting to HyperOS' sound effect for the Bluetooth route: on
+ * selects Dolby, so the system Spatializer renders; off selects original sound. Galaxy Buds use
+ * their manager's 360 audio switch, AirPods the mode on HyperOS' AirPods page. HyperOS keeps one
+ * effect for all Bluetooth devices, so each device's setting is applied again when its stream is
+ * configured.
+ * <p>
+ * Only when the system Spatializer can render to the device (the spatializer-zn module, see
+ * SystemSpatializer). Without it the sound effect stays the user's: the module's own Dolby stage
+ * renders, as before the module existed.
+ * <p>
+ * The Bluetooth process sends the setting; system server, where HyperOS' AudioEffectCenter runs
  * with the permissions it needs, applies it while Bluetooth A2DP is the media route.
  */
 public final class SystemEffectLink {
@@ -30,8 +37,17 @@ public final class SystemEffectLink {
     private SystemEffectLink() {
     }
 
-    /** Bluetooth process: the earbuds' spatial audio switch changed. */
-    public static void send(Context context, boolean spatial) {
+    /** Bluetooth process: the spatial audio setting of the active device, whose address is given. */
+    public static void send(Context context, boolean spatial, String address) {
+        try {
+            if (!SystemSpatializer.canRender(address)) {
+                Log.w(TAG, "stage=effect_link event=skipped reason=no_system_spatializer");
+                return;
+            }
+        } catch (Throwable error) {
+            Log.e(TAG, "stage=effect_link event=skipped error=" + error);
+            return;
+        }
         BroadcastOptions options = BroadcastOptions.makeBasic();
         options.setShareIdentityEnabled(true);
         context.sendBroadcast(new Intent(ACTION).setPackage(SYSTEM_SERVER)
@@ -69,7 +85,10 @@ public final class SystemEffectLink {
         return (Context) ActivityThread.class.getMethod("getSystemContext").invoke(thread);
     }
 
+    private static Handler linkHandler;
+
     private static void register(Context context, Handler handler) {
+        linkHandler = handler;
         context.registerReceiver(new BroadcastReceiver() {
             @Override public void onReceive(Context ctx, Intent intent) {
                 try {
@@ -86,6 +105,29 @@ public final class SystemEffectLink {
         Log.w(TAG, "stage=effect_link event=registered");
     }
 
+    private static final long CONFIRM_DELAY_MS = 500;
+
+    /**
+     * HyperOS enables the Spatializer when Dolby is selected, but decides it from the presenter's
+     * state while the switch is still in progress: it may see Dolby inactive and leave the
+     * Spatializer off until a later device event (seen with AirPods: 7 s). Selecting Dolby once
+     * more, after the switch has settled, lets it decide again.
+     */
+    private static void confirmSpatializer(Context context) {
+        try {
+            AudioManager audio = context.getSystemService(AudioManager.class);
+            if (audio == null || !audio.isBluetoothA2dpOn()) return;
+            if (audio.getSpatializer().isEnabled()) return;
+            AudioEffectCenter center = AudioEffectCenter.getInstance(context);
+            if (!"dolby".equals(center.getActiveEffect())) return;
+            center.setEffectActive("dolby", true);
+            Log.w(TAG, "stage=effect_link event=reapplied spatializer_enabled="
+                    + audio.getSpatializer().isEnabled());
+        } catch (Throwable error) {  // never take system server down
+            Log.e(TAG, "stage=effect_link event=confirm_failed error=" + error);
+        }
+    }
+
     /** AudioEffectCenter.getActiveEffect() with no effect (original sound). */
     private static final String NONE = "none";
 
@@ -97,11 +139,8 @@ public final class SystemEffectLink {
             return;
         }
         try {
-            Class<?> center = Class.forName("android.media.audiofx.AudioEffectCenter");
-            Object instance = center.getMethod("getInstance", Context.class).invoke(null, context);
-            Method active = center.getMethod("getActiveEffect");
-            Method set = center.getMethod("setEffectActive", String.class, boolean.class);
-            String before = String.valueOf(active.invoke(instance));
+            AudioEffectCenter center = AudioEffectCenter.getInstance(context);
+            String before = String.valueOf(center.getActiveEffect());
             String target = spatial ? "dolby" : NONE;
             if (target.equals(before)) {
                 Log.w(TAG, "stage=effect_link event=unchanged effect=" + before);
@@ -110,9 +149,12 @@ public final class SystemEffectLink {
             // On selects Dolby. Off selects "none" (original sound): AudioEffectCenter maps
             // ("none", any) to setEffectDeactivate(). Switching Dolby off instead would fall back
             // to MiSound, and ("misound", false) means Dolby: the two are each other's opposite.
-            set.invoke(instance, target, true);
+            center.setEffectActive(target, true);
             Log.w(TAG, "stage=effect_link event=applied spatial=" + spatial + " before=" + before
-                    + " after=" + active.invoke(instance));
+                    + " after=" + center.getActiveEffect());
+            if (spatial && linkHandler != null) {
+                linkHandler.postDelayed(() -> confirmSpatializer(context), CONFIRM_DELAY_MS);
+            }
         } catch (Throwable error) {
             Log.e(TAG, "stage=effect_link error=" + error);
         }

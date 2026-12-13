@@ -26,3 +26,6 @@ keystore.properties
 *.bak
 .DS_Store
 Thumbs.db
+
+# Release packages (dist/<version>/)
+/dist/

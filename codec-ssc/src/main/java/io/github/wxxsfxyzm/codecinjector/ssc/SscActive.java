@@ -8,11 +8,14 @@ import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothProfile;
 import android.content.Context;
+import io.github.wxxsfxyzm.codecinjector.core.SystemSpatializer;
 import java.util.List;
 
 /**
- * Whether SSC is the codec of the active A2DP device, as seen from a privileged app process
- * (Settings, Security). The A2DP proxy connects asynchronously: until it is connected the answer
+ * Whether the Galaxy Buds own the sound effect: SSC is the codec of the active A2DP device and the
+ * system Spatializer can render to it (the spatializer-zn module is in effect; without it the
+ * sound effect controls stay HyperOS' own), as seen from a privileged app process (Settings,
+ * Security). The A2DP proxy connects asynchronously: until it is connected the answer
  * is false, and {@code onReady} runs once it is.
  */
 final class SscActive {
@@ -62,7 +65,9 @@ final class SscActive {
             BluetoothCodecStatus status = (BluetoothCodecStatus) BluetoothA2dp.class
                     .getMethod("getCodecStatus", BluetoothDevice.class).invoke(proxy, device);
             BluetoothCodecConfig config = status == null ? null : status.getCodecConfig();
-            if (SscFeature.CODEC.matches(config)) return true;
+            if (SscFeature.CODEC.matches(config)) {
+                return SystemSpatializer.canRender(device.getAddress());
+            }
         }
         return false;
     }
