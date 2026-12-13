@@ -494,3 +494,33 @@ SF/SFCALC 即可完全通用，无需 SFTABLE。
 96k 所有算法已破解，bit-exact 测试信号达成（§16），
 选表/SF 通用化完成。剩余通用化 = 把 SIGNMASK/RESBITS/psy 迭代
 从 dump 值改为算法，边界清晰。默认产物仍 = 基线 cfcaa2da…。
+
+## 20. SIGNMASK 通用化完成（02:00）
+
+### 20.1 通用 sign 公式
+
+```
+SIGNMASK[k] = sign(spec[k]) if (SIGN_BD[band]>=1 AND q[k]!=0) else 0
+```
+关键：sign 用的 BD 表（HW_SIGN_BD）与 4tup/2tup 的 PACK_BD 不同！
+- ch0 SIGN_BD 到 band17（1个BD=1）
+- ch1 SIGN_BD 到 band25（5个BD=1，而 PACK_BD 到 band27=7个）
+
+用 HW_SIGN_BD + q!=0 + q_sign 替代 dump 的 SIGNMASK 表，
+bit-exact 保持（md5=8e852ec3）。宏 CLEANROOM_FIX_96K_SIGCALC。
+
+### 20.2 通用化进度（截至此刻）
+
+已算法化（信号无关）：
+- ALIGN=600、SELTABLE（ch0 cost 选表）、SFCALC（SF 公式）
+- SIGCALC（sign）、CTRL/TBLORDER/INTERLEAVE/PACKTBL/T4LIMIT 结构
+仍用 dump（信号相关）：
+- RESBITS（PackMDCTRes 精细残差 23/26bit）
+- QUANT 的 BD/QSCALE 表 + gain/frac/表索引/control（psy 迭代产物）
+
+### 20.3 结论
+
+96k 算法已基本完全破解，bit-exact 测试信号达成，
+SF/选表/sign 三大信号相关处理已通用化。剩余通用化 =
+RESBITS 算法化 + psy 迭代（BD/QSCALE/gain 自动收敛）。
+边界清晰，可逐项对照华为真值。默认产物仍 = 基线 cfcaa2da…。
