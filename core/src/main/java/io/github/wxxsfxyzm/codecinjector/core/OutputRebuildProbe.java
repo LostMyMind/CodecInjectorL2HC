@@ -6,6 +6,10 @@ import io.github.libxposed.api.XposedInterface;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.luckypray.dexkit.DexKitBridge;
 import org.luckypray.dexkit.query.matchers.MethodMatcher;
 
@@ -37,6 +41,11 @@ public final class OutputRebuildProbe {
     /** A2 full cycle switch. Flip to false to fully disable the fix (probe still logs). */
     public static final boolean FORCE_FULL_CYCLE = true;
 
+    // PR 多设备门控：按设备地址独立记录最近一次 A2DP AVAILABLE 的 codec，
+    // 避免全局单例被其它设备的 AVAILABLE 覆盖而误触发 fullCycle。
+    // false = 恢复改动前的全局单例行为。见 docs/fullcycle-per-device-gate-plan.md。
+    private static final boolean kPerDeviceCodecGate = true;
+
     private static final int CODEC_L2HC = 0x7f000000;
     private static final int CODEC_AAC = 0x4000000;
     private static final int A2DP_PROFILE = 2;
@@ -49,6 +58,9 @@ public final class OutputRebuildProbe {
     private static final String BT_DEVICE_INFO = "com.android.server.audio.AudioDeviceBroker$BtDeviceInfo";
 
     private static int sLastA2dpCodec;
+    /** key = 设备地址，value = 该设备最近一次 A2DP AVAILABLE 的 codec。 */
+    private static final Map<String, Integer> sCodecByAddress = new ConcurrentHashMap<>();
+    private static final Pattern ADDR_PATTERN = Pattern.compile("addr:([0-9A-Fa-f:]{17})");
     private static final ThreadLocal<Boolean> sInForce = new ThreadLocal<>();
 
     // A2 reflection cache (all resolved lazily in install()).
@@ -186,6 +198,24 @@ public final class OutputRebuildProbe {
         }
     }
 
+    /**
+     * 从 AudioDeviceAttributes（setDeviceConnectionState 的 arg0）取蓝牙地址。
+     * 优先反射 getAddress()（public API 28+）；失败则从 toString 的 "addr:XX:..." 正则抓。
+     * 取不到返回 null（宁可漏记，不误记到别的设备）。
+     */
+    private static String deviceAddress(Object device) {
+        if (device == null) return null;
+        try {
+            Method getAddress = device.getClass().getMethod("getAddress");
+            Object value = getAddress.invoke(device);
+            if (value instanceof String) return (String) value;
+        } catch (Throwable ignored) {
+            // fall through to string parsing
+        }
+        Matcher m = ADDR_PATTERN.matcher(String.valueOf(device));
+        return m.find() ? m.group(1) : null;
+    }
+
     /** Log the codec BtHelper resolves for A2DP; on AAC->L2HC run the A2 full cycle. */
     private static void probeCodecFallback(XposedInterface xposed) {
         Method method = sGetCodecWithFallback;
@@ -206,13 +236,29 @@ public final class OutputRebuildProbe {
                                 if (first instanceof Integer) codec = (Integer) first;
                             }
                             String src = String.valueOf(chain.getArg(3));
+                            BluetoothDevice target = (BluetoothDevice) chain.getArg(0);
+                            // 按设备地址读该设备自己的上次 codec。
+                            // 槽空/target 空时 last 保持 0（安全默认，不放行），绝不回退全局——
+                            // 全局单例可能被另一台设备写脏（串台后门），见
+                            // docs/fullcycle-per-device-gate-plan.md §8。开关关闭时才走旧全局逻辑。
+                            int last = 0;
+                            if (kPerDeviceCodecGate) {
+                                if (target != null) {
+                                    Integer perDevice = sCodecByAddress.get(target.getAddress());
+                                    if (perDevice != null) last = perDevice;
+                                }
+                            } else {
+                                last = sLastA2dpCodec;
+                            }
                             Log.w(TAG, "stage=outprobe event=codec_fallback"
                                     + " codec=0x" + Integer.toHexString(codec)
+                                    + " last=0x" + Integer.toHexString(last)
+                                    + " addr=" + (target == null ? "null" : target.getAddress())
                                     + " src=" + src);
                             if (FORCE_FULL_CYCLE && codec == CODEC_L2HC
-                                    && sLastA2dpCodec == CODEC_AAC
+                                    && last == CODEC_AAC
                                     && !Boolean.TRUE.equals(sInForce.get())) {
-                                fullCycle((BluetoothDevice) chain.getArg(0), chain.getThisObject());
+                                fullCycle(target, chain.getThisObject());
                             }
                         } catch (Throwable ignored) {
                             // must never affect the caller
@@ -276,7 +322,11 @@ public final class OutputRebuildProbe {
                             Object device = chain.getArg(0);
                             String dev = device == null ? "null" : String.valueOf(device);
                             if (state == 1 && dev.contains("bt_a2dp")) {
-                                sLastA2dpCodec = codec;
+                                sLastA2dpCodec = codec;  // 全局：开关关闭时的回退
+                                if (kPerDeviceCodecGate) {
+                                    String addr = deviceAddress(device);
+                                    if (addr != null) sCodecByAddress.put(addr, codec);
+                                }
                             }
                             Log.w(TAG, "stage=outprobe event=set_apm_state"
                                     + " state=" + state
@@ -315,6 +365,7 @@ public final class OutputRebuildProbe {
             Log.w(TAG, "stage=outfix event=available_l2hc codec=0x" + Integer.toHexString(CODEC_L2HC));
 
             sLastA2dpCodec = CODEC_L2HC; // de-dup: repeated fallback(L2HC) won't replay
+            if (kPerDeviceCodecGate) sCodecByAddress.put(address, CODEC_L2HC);
         } catch (Throwable error) {
             Log.e(TAG, "stage=outfix event=cycle_error error=" + error.getClass().getSimpleName()
                     + " msg=" + error.getMessage());
