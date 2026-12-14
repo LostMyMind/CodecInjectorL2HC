@@ -19,6 +19,7 @@ import io.github.wxxsfxyzm.codecinjector.core.BluetoothHost;
 import io.github.wxxsfxyzm.codecinjector.core.CodecFeature;
 import io.github.wxxsfxyzm.codecinjector.core.CodecInfo;
 import io.github.wxxsfxyzm.codecinjector.core.NativeBridge;
+import io.github.wxxsfxyzm.codecinjector.core.SystemEffectLink;
 import io.github.wxxsfxyzm.codecinjector.core.PortRuntime;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -65,12 +66,35 @@ public final class SscFeature implements CodecFeature {
     }
 
     @Override public void onPackage(XposedInterface xposed, XposedModuleInterface.PackageReadyParam param) {
+        if (SecurityEffectGuard.PACKAGE.equals(param.getPackageName())) {
+            try {
+                SecurityEffectGuard.install(xposed, param.getApplicationInfo().sourceDir,
+                        param.getClassLoader());
+            } catch (Throwable error) {
+                Log.e("CodecInjectorSecurity", "stage=effect_guard error=" + error);
+            }
+            return;
+        }
         if (!isBudsManager(param.getPackageName())) return;
         try {
             BudsSettingsBridge.install(xposed, param.getApplicationInfo().sourceDir,
                     param.getClassLoader());
         } catch (Throwable error) {
             BudsLog.e("stage=buds_settings error=" + error);
+        }
+        try {
+            SoundEffectEntry.installManager();
+            BudsController.install();
+        } catch (Throwable error) {
+            BudsLog.e("stage=effect_entry error=" + error);
+        }
+    }
+
+    @Override public void onSystemServer(XposedInterface xposed, ClassLoader loader) {
+        try {
+            SoundEffectEntry.installSystemServer(xposed, loader);
+        } catch (Throwable error) {
+            Log.e(TAG, "stage=effect_entry system_server_error=" + error);
         }
     }
 
@@ -79,6 +103,11 @@ public final class SscFeature implements CodecFeature {
             SettingsQualityBridge.install(xposed, loader);
         } catch (Throwable error) {
             Log.e("CodecInjectorSettings", "stage=settings_quality error=" + error);
+        }
+        try {
+            SoundEffectEntry.installSettings(xposed, loader);
+        } catch (Throwable error) {
+            Log.e("CodecInjectorSettings", "stage=effect_entry error=" + error);
         }
     }
 
@@ -102,13 +131,26 @@ public final class SscFeature implements CodecFeature {
                 }
                 budsSpatial = intent.getBooleanExtra(BudsSettingsBridge.EXTRA_ENABLED, true);
                 NativeBridge.setSpatial(budsSpatial);
+                // HyperOS' sound effect only follows the switch while the Buds are the SSC device.
+                try {
+                    BluetoothDevice active = host.activeDevice();
+                    if (active != null && CODEC.matches(host.codecStatus(active).getCodecConfig())) {
+                        SystemEffectLink.send(ctx, budsSpatial, active.getAddress());
+                    }
+                } catch (Exception error) {
+                    log("stage=buds_spatial active=" + error.getClass().getSimpleName());
+                }
             }
         }, new IntentFilter(BudsSettingsBridge.ACTION_SPATIAL), null, host.handler,
                 Context.RECEIVER_EXPORTED);
         host.addCodecListener((device, status) -> {
             Boolean spatial = budsSpatial;
             if (spatial != null && CODEC.matches(status.getCodecConfig())) {
-                host.handler.post(() -> NativeBridge.setSpatial(spatial));
+                host.handler.post(() -> {
+                    NativeBridge.setSpatial(spatial);
+                    // HyperOS keeps one effect for all Bluetooth devices: apply the Buds' own.
+                    SystemEffectLink.send(host.context, spatial, device.getAddress());
+                });
             }
         });
         registerUhq(host);
@@ -165,7 +207,10 @@ public final class SscFeature implements CodecFeature {
         }
         BluetoothCodecType type = current.getExtendedCodecType();
         int rate = uhq ? BluetoothCodecConfig.SAMPLE_RATE_96000 : BluetoothCodecConfig.SAMPLE_RATE_48000;
-        if (current.getSampleRate() == rate) return;
+        if (current.getSampleRate() == rate) {
+            log("stage=uhq_select unchanged rate=" + (uhq ? 96000 : 48000));
+            return;
+        }
         host.setCodecConfigPreference(device, new BluetoothCodecConfig.Builder()
                 .setExtendedCodecType(type)
                 .setCodecPriority(BluetoothCodecConfig.CODEC_PRIORITY_HIGHEST)
@@ -237,6 +282,7 @@ public final class SscFeature implements CodecFeature {
                 return;
             }
             boolean uhq = prefs.getBoolean(BudsSettingsBridge.uhqKey(device.getAddress()), false);
+            log("stage=uhq_check uhq=" + uhq + " current=" + status.getCodecConfig().getSampleRate());
             host.handler.post(() -> {
                 SscNative.nativeSetUhq(uhq);
                 try {

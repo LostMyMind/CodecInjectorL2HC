@@ -85,6 +85,22 @@ Tested with Galaxy Buds4 Pro, AirPods Pro 3 and Huawei FreeClip 2.
   (within 10.5 degrees), that direction becomes forward and the stage glides there at up to
   0.8 rad/s. Pitch is measured against gravity where the earbud's frame allows it, so the stage stays
   level in the room.
+- **System Spatializer (optional `spatializer-zn` module).** With the KernelSU module in
+  `spatializer-zn/` (Zygisk Next, audio HAL only), HyperOS' own Spatializer also renders to these
+  software codecs. Multichannel content such as Dolby Atmos 7.1.4 from Apple Music is then rendered
+  before any downmix, the earbuds' head pose drives it, and HyperOS' Dolby and MiSound effects
+  apply. The module's own Dolby stage steps aside while the system Spatializer is active. The
+  earbuds' spatial audio setting selects the matching HyperOS sound effect (on: Dolby, off:
+  original sound): the Galaxy Buds manager's 360 audio switch, or the AirPods page's mode. See
+  [docs/spatializer.md](docs/spatializer.md).
+- **The Galaxy Buds manager owns the sound effect, as on One UI** (with `spatializer-zn`, while
+  SSC is in use):
+  - **Settings:** Sound → Sound quality and effects says "正在使用 Galaxy Buds 音效" and opens the
+    Buds manager's Sound quality and effects page instead of MiSound.
+  - **Security app, video toolbox floating window:** the Dolby button is hidden, and Sound
+    enhancement (音效增强) shows the Buds' 360 audio and head tracking switches, set through the
+    Buds manager.
+  - Without `spatializer-zn`, HyperOS' own sound effect controls are left alone.
 
 ### Android Settings
 
@@ -129,8 +145,12 @@ Enable the module in LSPosed with the scope:
 | `com.samsung.accessory.budsunitemgr` | Galaxy Buds4 / Buds4 Pro manager: head tracking and switches |
 | `com.samsung.accessory.paranmgr` | Galaxy Buds3 Pro manager: head tracking and switches (not yet verified with the earbuds) |
 | `com.xiaomi.bluetooth` | AirPods head tracking |
+| `system` (System Framework) | the earbuds' spatial audio setting drives HyperOS' sound effect; the Settings sound effects entry may open the Buds manager's page |
+| `com.miui.securitycenter` | the video toolbox floating window: Dolby hidden, the Buds' 360 audio and head tracking in Sound enhancement |
 
-Then restart Bluetooth, the Galaxy Buds manager and `com.xiaomi.bluetooth` (or reboot).
+Then restart Bluetooth, the Galaxy Buds manager and `com.xiaomi.bluetooth` (or reboot). LSPosed
+does not add new scope entries to a module that is already enabled: after an update that adds one,
+tick it by hand.
 
 ## Keep Galaxy Wearable and the Galaxy Buds manager running
 
@@ -169,6 +189,8 @@ codec-l2hc/               L2HC 2.0 for Huawei earbuds: codec plugin, Huawei vend
                           48/96 kHz negotiation, bitrate ladder and adaptation, Settings quality bridge
 app/                      LSPosed entry and the native library linking the core and the codecs
                           (including the bundled libl2hcV2.so)
+spatializer-zn/           optional KernelSU module (Zygisk Next, audio HAL): system Spatializer on
+                          software A2DP; see docs/spatializer.md
 scripts/host-tests.sh     native host tests of all modules (src/test/cpp)
 hidden-api/               compile-only stubs of hidden framework APIs (not packaged)
 tools/                    probes (Dolby HAL client, FDK AAC-ELD encoder, SSC reference/trace,
@@ -177,7 +199,8 @@ third_party/              xz-embedded, AOSP audio effect AIDL NDK code (see thir
 docs/                     architecture and verification
 ```
 
-See [docs/architecture.md](docs/architecture.md), [docs/verification.md](docs/verification.md) and
+See [docs/architecture.md](docs/architecture.md), [docs/verification.md](docs/verification.md),
+[docs/spatializer.md](docs/spatializer.md) (system Spatializer on software A2DP) and
 [docs/ssc-benchmark.md](docs/ssc-benchmark.md) (coding loss of the open SSC encoder).
 
 ## Acknowledgements

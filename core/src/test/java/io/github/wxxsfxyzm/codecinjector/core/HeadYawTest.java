@@ -94,74 +94,96 @@ public class HeadYawTest {
         }
     }
 
-    @Test public void stillnessForTheWindowRecenters() {
+    @Test public void stillHeadRecentersAfterTheWindow() {
         Head head = new Head();
         // World twist +40 is -40 in the output convention for this role.
-        assertEquals(-40, head.hold(40, 5.9), 0.5);   // not yet still for a whole window
-        double gliding = head.hold(40, 0.3);          // 6.2 s: recentered, gliding at 0.8 rad/s
-        assertTrue("gliding: " + gliding, gliding > -40 && gliding < -20);
-        assertEquals(0, head.hold(40, 1), 0.5);       // 40 degrees take about 0.9 s
+        assertEquals(-40, head.hold(40, 1.9), 0.5);   // not a whole window yet
+        double bleeding = head.hold(40, 0.4);         // settled: forward bleeds toward 40
+        assertTrue("bleeding: " + bleeding, bleeding > -40 && bleeding < -15);
+        // The last few degrees bleed slowly (no visible jump at the end).
+        assertEquals(0, head.hold(40, 3), 0.5);
         // The new direction is forward: turning back reads as a turn the other way.
         assertEquals(40, head.hold(0, 0.5), 0.5);
     }
 
-    @Test public void glideIsRateLimited() {
+    @Test public void shakingAroundADirectionRecenters() {
+        // Looking around on the right: the average stays at 40 although the head never rests.
         Head head = new Head();
-        double previous = head.hold(90, 6);
-        double maxStep = 0;
-        for (int i = 0; i < 32 * 3; i++) {
-            double now = head.hold(90, 1.0 / 32);
-            maxStep = Math.max(maxStep, Math.abs(now - previous));
-            assertTrue("monotonic", Math.abs(now) <= Math.abs(previous) + 1e-6);
-            previous = now;
-        }
-        // 0.8 rad/s is 1.43 degrees per 32 Hz sample.
-        assertTrue("max step " + maxStep, maxStep < 1.5);
-        assertEquals(0, previous, 0.5);
+        for (int i = 0; i < 20; i++) head.hold(i % 2 == 0 ? 30 : 50, 0.25);
+        assertEquals(0, head.hold(40, 0.05), 1.5);
     }
 
-    @Test public void ticksGlideBetweenSlowSamples() {
-        // The buds report at about 1 Hz while the head is still: ticks keep the glide smooth.
-        Head head = new Head();
-        head.hold(25, 1);
-        head.hold(25, 5, 1);                      // the 6 s sample recenters
-        assertTrue(head.yaw.gliding());
-        assertEquals(-25, Math.toDegrees(head.yaw.yaw()), 0.5);  // no jump at the slow sample
-        double previous = Math.toDegrees(head.yaw.yaw());
-        for (int i = 0; i < 50 && head.yaw.gliding(); i++) {
-            double now = head.tick(0.02);
-            assertTrue("smooth: " + previous + " -> " + now, Math.abs(now - previous) < 1.0);
-            previous = now;
-        }
-        assertEquals(0, previous, 0.5);
-    }
-
-    @Test public void smallOffsetsRecenterToo() {
-        Head head = new Head();
-        assertEquals(-5, head.hold(5, 5), 0.5);
-        assertEquals(0, head.hold(5, 2), 0.5);
-    }
-
-    @Test public void movementRestartsTheWindow() {
-        Head head = new Head();
-        head.hold(60, 5);
-        // A glance back and forth: the 6 s window starts again at the last movement.
-        head.hold(0, 0.5);
-        assertEquals(-60, head.hold(60, 5.4), 0.5);
-        assertEquals(0, head.hold(60, 2.5), 0.5);
-    }
-
-    @Test public void continuousMovementNeverRecenters() {
+    @Test public void steadyTurningNeverRecenters() {
         Head head = new Head();
         double deg = 0;
-        for (int i = 0; i < 60; i++) {           // a minute of turning back and forth
+        for (int i = 0; i < 32 * 8; i++) {        // 20 degrees per second for 8 s
+            deg = 20.0 * i / 32;
+            head.hold(deg, 1.0 / 32);
+        }
+        assertEquals(-deg, head.hold(deg, 1.0 / 32), 0.5);
+    }
+
+    @Test public void backAndForthAroundForwardKeepsForward() {
+        Head head = new Head();
+        double deg = 0;
+        for (int i = 0; i < 60; i++) {           // a minute of turning 45 degrees each way
             deg = (i % 2 == 0) ? 45 : -45;
             head.hold(deg, 1);
         }
-        assertEquals(-deg, head.hold(deg, 0.1), 0.5);
+        assertEquals(-deg, head.hold(deg, 0.1), 3);
     }
 
-    @Test public void noddingCountsAsMovement() {
+    @Test public void aNewTurnStopsTheBleedAtOnce() {
+        Head head = new Head();
+        head.hold(60, 2.2);                       // settled, forward is moving toward 60
+        double moved = 60 + head.hold(60, 0.05);  // how far forward got
+        assertTrue("moved " + moved, moved > 5 && moved < 50);
+        double turned = head.hold(-30, 0.1);      // turning to the other side
+        // The bleed stopped: the output follows the head only.
+        assertEquals(turned, head.hold(-30, 0.8), 0.01);
+        // Output = -(head - forward): forward kept the offset it had reached, plus the one sample
+        // period (1/32 s at up to 60 degrees/s) before the turn was seen.
+        assertEquals(30 + moved, turned, 2.5);
+    }
+
+    @Test public void smallOffsetsBleedSlowlyLargeOnesFast() {
+        Head small = new Head();
+        small.hold(8, 2.0);
+        double smallMoved = 8 + small.hold(8, 0.5);
+        Head large = new Head();
+        large.hold(70, 2.0);
+        double largeMoved = 70 + large.hold(70, 0.5);
+        assertTrue("small " + smallMoved, smallMoved > 0.5 && smallMoved < 5);
+        assertTrue("large " + largeMoved, largeMoved > 20);
+        // A slight offset is still taken up in the end.
+        assertEquals(0, small.hold(8, 4), 0.5);
+    }
+
+    @Test public void ticksBleedBetweenSlowSamples() {
+        // The buds report at about 1 Hz while the head is still: ticks keep the bleed smooth.
+        Head head = new Head();
+        head.hold(25, 1);
+        head.hold(25, 2, 1);                      // the slow samples settle the head
+        assertTrue(head.yaw.gliding());
+        double previous = Math.toDegrees(head.yaw.yaw());
+        for (int i = 0; i < 200 && head.yaw.gliding(); i++) {
+            double now = head.tick(0.02);
+            assertTrue("smooth: " + previous + " -> " + now, Math.abs(now - previous) < 1.3);
+            previous = now;
+        }
+        assertEquals(0, previous, 0.5);
+    }
+
+    @Test public void headIsTrackedDirectlyDuringTheBleed() {
+        Head head = new Head();
+        head.hold(40, 2.3);                       // bleeding
+        double before = head.hold(40, 1.0 / 32);
+        double after = head.hold(45, 1.0 / 32);   // a 5 degree turn within one sample
+        // Output = head minus forward: the turn shows in full (forward moved only a little).
+        assertEquals(-5, after - before, 2.5);
+    }
+
+    @Test public void noddingWhileFacingADirectionStillRecenters() {
         Head head = new Head();
         double[] up = mul(axis(0, 1, 0, 30), mul(axis(0, 0, 1, 40), REF));
         double[] level = mul(axis(0, 0, 1, 40), REF);
@@ -172,14 +194,15 @@ public class HeadYawTest {
                 head.last = head.yaw.update(q[0], q[1], q[2], q[3], false, head.t);
             }
         }
-        assertEquals(-40, Math.toDegrees(head.last), 0.5);
+        assertEquals(0, Math.toDegrees(head.last), 1.0);
     }
 
-    @Test public void headFollowsDuringAGlide() {
-        Head head = new Head();
-        head.hold(40, 6.1);                       // recentering starts
-        // Turning on during the glide: the output still reaches the moving target.
-        assertEquals(-20, head.hold(60, 1.5), 0.5);
+    @Test public void rateGrowsWithTheOffset() {
+        assertEquals(HeadYaw.SLOW_RATE, HeadYaw.rate(Math.toRadians(2)), 1e-9);
+        assertEquals(HeadYaw.FAST_RATE, HeadYaw.rate(Math.toRadians(90)), 1e-9);
+        double mid = HeadYaw.rate(Math.toRadians(25));
+        assertTrue(mid > HeadYaw.SLOW_RATE && mid < HeadYaw.FAST_RATE);
+        assertEquals(mid, HeadYaw.rate(Math.toRadians(-25)), 1e-9);
     }
 
     // Pitch: a sensor whose forward axis is +x, starting level (identity orientation, world z up).
@@ -219,7 +242,7 @@ public class HeadYawTest {
         for (int i = 0; i < 32 * 5; i++) yaw.update(down[0], down[1], down[2], down[3], false, t += 31_250_000L);
         assertEquals(Math.toRadians(-30), yaw.pitch(), EPS);
         for (int i = 0; i < 32 * 3; i++) yaw.update(down[0], down[1], down[2], down[3], false, t += 31_250_000L);
-        assertEquals(Math.toRadians(-30), yaw.pitch(), EPS);  // still for 6 s: still 30 below level
+        assertEquals(Math.toRadians(-30), yaw.pitch(), EPS);  // settled for seconds: still 30 below level
     }
 
     @Test public void bodyAxesSeparateTurnAndNod() {

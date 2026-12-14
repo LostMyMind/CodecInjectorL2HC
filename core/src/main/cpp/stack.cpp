@@ -102,8 +102,13 @@ constexpr bool kIsolateL2hcHooks = true;
 // Audio HAL software session restart on a PCM rate change / codec switch. When the stack
 // reconfigures the active stream MIUI prints "Ignore calling startSession()" and only
 // ends the old offload session; the new A2DP_SOFTWARE_ENCODING_DATAPATH session is never
-// started, so no PCM reaches our encoder. Re-starting the session after setup_codec
-// restores it. AIDL transport symbols are preferred (confirmed on this device).
+// started, so no PCM reaches our encoder. setup_codec only sends the new PCM config as an
+// update, which this HAL drops for software sessions ("ReportAudioConfigChanged invalid
+// non-a2dpConfig type"), so the reopened output keeps the old rate (96k PCM into a 48k
+// encoder sounds an octave low, the reverse plays fast). A fresh session carries the right
+// config, so after setup_codec the session is ended and started again. The same restart
+// covers a codec switch between a registered (software encoded) and a built-in (offloaded)
+// codec; on the way back to AAC the stack skips start_session so audio falls back to speaker.
 using SessionCall = void (*)();
 using SetupCodec = bool (*)(const void*);
 void* setup_codec_backup;
@@ -115,11 +120,13 @@ uint32_t g_preferred_rate;   // developer-option sample-rate preference (48k/96k
 uint32_t configured_rate;    // rate of the last setup_codec, 0 when not a registered codec
 uint32_t session_rate;       // rate the running HAL session was started with, 0 when unknown
 bool session_started;
+bool session_registered;     // the running session was started for a registered codec
 
 void observe_start_session() {
     reinterpret_cast<SessionCall>(start_session_backup)();
     session_started = true;
     session_rate = configured_rate;
+    session_registered = configured_rate != 0;
 }
 void observe_end_session() {
     reinterpret_cast<SessionCall>(end_session_backup)();
@@ -131,18 +138,19 @@ bool observe_setup_codec(const void* config) {
     const bool new_registered_codec = encoder_rate_pending;
     configured_rate = encoder_rate_pending ? encoder_rate : 0;
     encoder_rate_pending = false;
-    // 当一个已注册（软件）codec 变成当前配置时，重建 HAL 会话。有两种情况：
-    //   (1) PCM 速率变了（旧场景：96k <-> 48k 进入固定速率编码器）；
-    //   (2) codec 身份在相同速率下变了 —— 例如 AAC -> L2HC。栈的 btif 重配路径
-    //       打印「Ignore calling startSession()」，HAL 只 end 掉旧的 offload
-    //       session，新的 software session 从未 start → 无声。这里补 end/start。
-    // 用 `new_registered_codec` 把关（只有我们的 codec 才会让 encoder init 先于
-    // setup_codec），这样绝不会碰 AAC/LDAC 的会话。
-    // 坏路径首次连 AAC 走 hardware offload，栈侧不经过 start_session hook →
-    // session_started 可能为 false。此时仍需在切到我方 codec 时重建 software session。
-    // 用 new_registered_codec 把关（只有我们的 codec 才让 encoder init 先于 setup_codec），
-    // 不碰 AAC/LDAC。session_started 只决定是否先 end，不再作为触发前置。
-    if (kSessionRestartOn && configured_rate && new_registered_codec) {
+    const bool registered = configured_rate != 0;
+    // 上游 03f5d17：software/offload 身份切换（含切回 AAC/LDAC）——栈重配时跳过
+    // start_session（"Ignore calling startSession()"），切到 AAC 会无声、切回外放。
+    // 这条对所有 codec 生效（registered 状态翻转即触发），补的是我们原来没覆盖的场景。
+    if (session_started && registered != session_registered) {
+        info("session_switch", session_registered, registered);
+        observe_end_session();
+        observe_start_session();
+    // 我方 codec 的速率切换（48<->96）与身份切换（AAC->L2HC）。new_registered_codec
+    // 把关：只有我们的 codec 才让 encoder init 先于 setup_codec，绝不碰 AAC/LDAC。
+    // 坏路径首次连 AAC 走 offload 不过 hook，session_started 可能为 false，
+    // 此时仍重建 software session；session_started 只决定要不要先 end。
+    } else if (kSessionRestartOn && configured_rate && new_registered_codec) {
         info("session_restart", static_cast<int>(session_rate), static_cast<int>(configured_rate));
         if (session_started) observe_end_session();
         observe_start_session();

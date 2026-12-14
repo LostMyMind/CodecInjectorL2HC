@@ -53,6 +53,23 @@ public final class PortRuntime {
         for (CodecFeature feature : features) feature.onProcess(module, process);
     }
 
+    /** System server: HyperOS' sound effect link and each codec module's own part. */
+    public void onSystemServerStarting(XposedModuleInterface.SystemServerStartingParam param) {
+        try {
+            SystemEffectLink.startInSystemServer();
+        } catch (Throwable error) {  // never take system server down
+            Log.e("CodecInjector", "stage=effect_link start_failed " + error);
+        }
+        for (CodecFeature feature : features) {
+            try {
+                feature.onSystemServer(module, param.getClassLoader());
+            } catch (Throwable error) {
+                Log.e("CodecInjector", "stage=system_server feature=" + feature.codec().name
+                        + " error=" + error);
+            }
+        }
+    }
+
     public void onPackageReady(XposedModuleInterface.PackageReadyParam param) {
         if (!param.isFirstPackage()) return;
         String name = param.getPackageName();
@@ -85,6 +102,11 @@ public final class PortRuntime {
                 }
                 BluetoothHost host = new BluetoothHost(module, context, handler, loader, codecs);
                 registerDebugControls(host);
+                try {
+                    NativeBridge.watchSystemSpatializer(context, handler);
+                } catch (RuntimeException error) {
+                    Log.e(TAG, "stage=spatial system_spatializer_watch_failed " + error);
+                }
                 java.util.Set<String> poseSources = new java.util.HashSet<>();
                 for (CodecFeature feature : features) {
                     feature.onBluetooth(host);

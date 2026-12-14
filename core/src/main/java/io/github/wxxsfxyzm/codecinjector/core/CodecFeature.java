@@ -27,6 +27,13 @@ public interface CodecFeature {
     default void onSettings(XposedInterface xposed, ClassLoader loader) {
     }
 
+    /**
+     * System server, as it starts ("system" scope). Everything run here must catch its own errors:
+     * an exception in system server reboots the phone.
+     */
+    default void onSystemServer(XposedInterface xposed, ClassLoader loader) {
+    }
+
     /** The Bluetooth process, once its application context exists and the native module is loaded. */
     default void onBluetooth(BluetoothHost host) {
     }

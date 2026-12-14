@@ -15,12 +15,13 @@ import io.github.wxxsfxyzm.codecinjector.core.CodecFeature;
 import io.github.wxxsfxyzm.codecinjector.core.CodecInfo;
 import io.github.wxxsfxyzm.codecinjector.core.NativeBridge;
 import io.github.wxxsfxyzm.codecinjector.core.PortRuntime;
+import io.github.wxxsfxyzm.codecinjector.core.SystemEffectLink;
 
 /**
  * Apple AAC-ELD for AirPods. The codec itself is native (codec type, Settings codec list and label
  * come from the core). Spatial audio is chosen per device on HyperOS' AirPods page (off, fixed, head
- * tracking) and applied when that device's AAC-ELD stream is configured. Head tracking is not
- * implemented yet and renders like fixed.
+ * tracking) and applied when that device's AAC-ELD stream is configured, to the module's Dolby stage
+ * and, with the spatializer-zn module, to HyperOS' sound effect (see SystemEffectLink).
  */
 public final class AeldFeature implements CodecFeature {
     static final CodecInfo CODEC = new CodecInfo(17, 0x0000008001004cffL, "AAC-ELD");
@@ -83,7 +84,12 @@ public final class AeldFeature implements CodecFeature {
     }
 
     private static void apply(Context context, int mode, BluetoothDevice device) {
-        NativeBridge.setSpatial(mode != AirPodsSettingsBridge.MODE_OFF);
+        boolean spatial = mode != AirPodsSettingsBridge.MODE_OFF;
+        NativeBridge.setSpatial(spatial);
+        // With the system Spatializer on these AirPods (spatializer-zn), HyperOS' sound effect
+        // follows the mode: off is original sound, fixed and head tracking are Dolby. HyperOS
+        // keeps one effect for all Bluetooth devices, so this runs on every AAC-ELD setup.
+        SystemEffectLink.send(context, spatial, device.getAddress());
         NativeBridge.setYaw(0f);
         NativeBridge.setPitch(0f);
         // The tap in HyperOS' AirPods service runs the motion session over its AACP channel.

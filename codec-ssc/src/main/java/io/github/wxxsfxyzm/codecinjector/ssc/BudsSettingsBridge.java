@@ -213,6 +213,14 @@ final class BudsSettingsBridge {
         });
     }
 
+    static boolean spatial() {
+        return spatial;
+    }
+
+    static boolean headTracking() {
+        return headTracking;
+    }
+
     /** A SET_SPATIAL_AUDIO frame the manager sent: [360 audio] or [360 audio, head tracking]. */
     static void fromProtocol(boolean[] switches) {
         apply(switches[0], switches.length > 1 ? switches[1] : headTracking, "protocol");
@@ -518,6 +526,7 @@ final class BudsSettingsBridge {
             sendSpatial(spatial);
         }
         BudsPoseTap.setHeadTracking(spatial && headTracking);
+        BudsController.publish(spatial, headTracking);
     }
 
     private static Method single(DexKitBridge bridge, MethodMatcher matcher, ClassLoader loader,

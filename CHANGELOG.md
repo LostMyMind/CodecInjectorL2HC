@@ -1,5 +1,59 @@
 # Changelog
 
+## Unreleased
+
+- **Head tracking recenters adaptively** (Galaxy Buds and AirPods), after Apple's "bleed to zero"
+  centering instead of AOSP's fixed 6 s of stillness:
+  - forward follows once the head's average direction has stayed put for 2 s, whether the head
+    is still or moving around one direction (looking around, shaking it on one side);
+  - it glides there at a rate that grows with the offset: slowly for small offsets, so slight
+    tilts are not pulled away, quickly for large ones (up to 60 degrees per second);
+  - a new head turn stops the glide at once; the head itself is always tracked directly.
+- **Fixed: choosing another codec in developer options did nothing while SSC or AAC-ELD was
+  active.** Both registered the highest priority as their default, so a codec the user picked
+  only tied with them and lost. They now take the stack's default (still above every built-in
+  codec, so they are still chosen on a new connection).
+- **Fixed: switching between SSC / AAC-ELD and a built-in codec (AAC, SBC, ...) during a
+  connection** was silent, or fell back to the phone speaker on the way back. HyperOS' stack does
+  not start the audio HAL session for the new codec on such a switch; the module now does.
+
+## 1.0.6 (2026-12-14)
+
+**HyperOS' own Spatializer on CodecInjector's codecs**, with the optional `spatializer-zn` KernelSU
+module, and the earbuds' spatial audio setting in charge of HyperOS' sound effect.
+
+- **System Spatializer on software Bluetooth** (optional KernelSU module `spatializer-zn/`,
+  Zygisk Next, audio HAL only). HyperOS' Spatializer normally reaches only offloaded Bluetooth;
+  the module lets it render to CodecInjector's software codecs:
+  - **Rendering:** multichannel content such as Apple Music's Dolby Atmos (7.1.4) is rendered
+    before any downmix (`isSpatialized=true`), and HyperOS' Dolby and MiSound effects apply.
+  - **Head tracking:** the earbuds' head pose (Galaxy Buds and AirPods) drives the system
+    Spatializer.
+  - **Two outputs on one stream:** each output gets its own Bluetooth proxy, and the two are mixed
+    into the one stream, so notifications play over music and switching sound effects does not
+    interrupt the stream.
+  - Verified with Galaxy Buds4 Pro over SSC and AirPods Pro 3 over AAC-ELD.
+- **No double rendering.** While the system Spatializer is active, CodecInjector's own Dolby stage
+  passes audio through and only supplies the head pose. When the Spatializer goes off, it takes
+  over again.
+- **The earbuds' spatial audio setting drives HyperOS' sound effect** (new `System Framework`
+  scope): the Galaxy Buds manager's 360 audio switch, or the mode on HyperOS' AirPods page. On
+  selects Dolby, off selects original sound. HyperOS keeps one effect for all Bluetooth devices, so
+  each device's own setting is applied again when its stream starts.
+- **Galaxy Buds own the sound effect while SSC is in use, as on One UI:**
+  - **Settings:** the Sound page's "音质音效" entry says "正在使用 Galaxy Buds 音效" and opens the
+    Buds manager's Sound quality and effects page (360 audio) instead of MiSound. With no Buds
+    manager running it opens MiSound as before.
+  - **Security app** (new scope `com.miui.securitycenter`), video toolbox floating window: the
+    Dolby button is hidden; Sound enhancement (音效增强) shows the Buds' **360 音频** and
+    **头部跟踪** switches, which set the Buds manager's own switches (its page and the earbuds
+    stay in step). The other effect switches there are blocked.
+- **Without `spatializer-zn` nothing changes:** the sound effect link, the Settings entry and the
+  Security app's changes apply only when the system Spatializer can render to the earbuds (asked
+  of the audio policy); otherwise CodecInjector's own Dolby stage renders and HyperOS' sound effect
+  controls are left alone, as in 1.0.5.
+- LSPosed does not add new scope entries to an enabled module: tick `System Framework` and the
+  Security app (`com.miui.securitycenter`) by hand.
 ## 1.0.5-l2hc-2 (2026-12-12)
 
 A stability release for the L2HC build, focused on the "earbud shows connected but sound comes from
@@ -61,6 +115,7 @@ Huawei L2HC 2.0 support for the FreeClip 2.
   after a long clean run. The choice persists per device.
 - **Settings integration.** L2HC is listed in developer options' codec list and device details page,
   with its own playback quality setting aligned with SSC's.
+
 
 ## 1.0.5 (2026-11-26)
 
