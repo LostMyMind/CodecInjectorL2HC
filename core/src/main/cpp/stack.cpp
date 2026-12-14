@@ -93,7 +93,7 @@ void free_object(void* object, size_t size) { sized_delete(object, size); }
 // Single-variable switch for the HAL software-session restart (grab: Q6 restore).
 // Re-enabled 2026-12-11 22:56 after the framework route fix exposed the datapath as the
 // last blocker (see docs/q6-restore-plan.md). Flip to false to fully disable.
-constexpr bool kSessionRestartOn = true;
+constexpr bool kSessionRestartOn = true;   // 2026-12-14 §5.19：回退全关兜底实验。采样率切换需 session_restart 重建 HAL session 才能让 port rate 跟随新 rate，关掉会导致声音加快/减慢（48→96 锁 48k）。
 
 // PR review R2: 把 START 句柄修复与 HAL 会话重建限制在声明需要的 codec。
 // false = 恢复改动前的全局行为（任意注册 codec 都会触发）。见 docs/l2hc-isolation-plan.md。

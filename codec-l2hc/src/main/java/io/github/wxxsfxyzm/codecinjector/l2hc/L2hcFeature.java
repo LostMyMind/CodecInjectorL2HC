@@ -32,6 +32,15 @@ public final class L2hcFeature implements CodecFeature {
     // 写成 CODEC_PRIORITY_HIGHEST 会让栈改走 offload 选择路径，vendor 编码器收不到
     // PCM，音频退化成普通 AAC。
     static final CodecInfo CODEC = new CodecInfo(16, 0x0000004c37027dffL, "L2HC", 1200000);
+    // 2026-12-14 单变量开关：尊重耳机抢跑 SET_CONFIG 的结果，不再把非 L2HC 强切成 L2HC。
+    // true（默认）= 强切关：耳机抢跑 AAC=用户关了 L2HC 开关=要 AAC；抢跑 L2HC=要 L2HC，均为预期。
+    // false = 恢复旧强切基线（autoSelect conn+500 主动 setCodecConfigPreference），一键回退。
+    // 只门控强切动作，不动采样率默认/纠偏、不动 priority。详见 docs/respect-peer-codec-decision.md。
+    private static final boolean kRespectPeerCodec = true;
+    // 2026-12-14 实验开关：false = 关闭采样率切换的 reconfig 自愈观察 + 物理重连兜底。
+    // 用于验证零兜底下 48k↔96k 能否纯靠 ROM/栈自己 reconfig 成功。true 恢复现状。
+    // 详见 docs/respect-peer-codec-decision.md §5.13。
+    private static final boolean kRateSwitchReconnectOn = false;
     private static final String TAG = "CodecInjector";
     private static volatile int qualityMode;
     // 蓝牙进程内共享的 Prefs：码率与采样率偏好都从它恢复，也由它写回。
@@ -118,7 +127,7 @@ public final class L2hcFeature implements CodecFeature {
         // 写偏好必须用 BluetoothHost.codecConfig()：补齐 codecType、priority 用
         // 槽位值 1200000，否则 MIUI 认不出 codec / 栈走 offload，会外放或退化 AAC。
         registerAutoSelect(host);
-        registerRateSwitchReconnect(host);
+        if (kRateSwitchReconnectOn) registerRateSwitchReconnect(host);
     }
 
     /**
@@ -367,9 +376,9 @@ public final class L2hcFeature implements CodecFeature {
                     final BluetoothCodecStatus live = status;
                     host.handler.post(() -> {
                         try {
-                            if (!cur) {
-                                // 只负责把 L2HC 选为 current codec。采样率完全交给
-                                // switch/纠偏/首次默认，避免与用户切换竞态——
+                            if (!cur && !kRespectPeerCodec) {
+                                // 旧强切基线（kRespectPeerCodec=false）：主动把 L2HC 选为 current codec。
+                                // 采样率完全交给 switch/纠偏/首次默认，避免与用户切换竞态——
                                 // autoSelect 写采样率曾导致切48k被写回96k（21:13 实测）。
                                 // 按 AOSP 恒写框架偏好让 MIUI 显示 L2HC，采样率用偏好值。
                                 int selectedBit = sampleRateBit(savedRateHz());
@@ -383,6 +392,12 @@ public final class L2hcFeature implements CodecFeature {
                                 log("stage=l2hc_auto_select addr=" + addr
                                         + " index=" + CODEC.index + " reason=" + reason
                                         + " select_codec_only=1");
+                            } else if (!cur && kRespectPeerCodec) {
+                                // 尊重耳机抢跑结果：当前非 L2HC（用户关了 L2HC 开关），不强切。
+                                // 记一条与强切打点同格式的日志，便于回放脚本区分"本可强切但被尊重跳过"。
+                                log("stage=l2hc_auto_select addr=" + addr
+                                        + " index=" + CODEC.index + " reason=" + reason
+                                        + " respect_peer=1");
                             }
                             // cur=true（已是 L2HC）：采样率不归 autoSelect 管，直接返回。
                             // 采样率不符由 registerQuality 的纠偏逻辑处理，它有完整的
@@ -420,7 +435,7 @@ public final class L2hcFeature implements CodecFeature {
                         () -> selector.trySelect(device, "conn+" + delay), delay);
             }
         });
-        log("stage=l2hc_auto_select installed=1");
+        log("stage=l2hc_auto_select installed=1 respect_peer=" + kRespectPeerCodec);
     }
 
     private static boolean isCurrentCodec(BluetoothCodecStatus status, CodecInfo codec) {

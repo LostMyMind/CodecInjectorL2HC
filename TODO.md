@@ -1,6 +1,8 @@
 # TODO
 
-> 状态基准：**2026-12-14**，分支 `fix` @ `9b49bdd`，工作区干净。
+> 状态基准：**2026-12-14 09:53**，分支 `fix` @ `e2fe44c`（已推 `origin/fix`），工作区干净。
+> ⚠️ R2.1/R2.2 已由 commit `5d77777` 实现、R3 门控收窄已由 `e2fe44c` 实现（下方 foo 项保留原始需求描述作档案，
+> 已完成项见各条 `[x]` 标注）；实时状态以 `docs/HANDOVER.md` §10 为准。
 > 本清单按 **PR #2 review 意见**整体重写（见 [PR-REVIEW-20261214](#pr-review-原文与核对)）；
 > 12-11/12-12 的旧待办（P3 `FindPeerSink`、A2 修复过程等）已随实验结束作废，历史留在
 > `docs/HANDOVER.md`、`docs/INVESTIGATION-SUMMARY-20261212.md` 与 git log，不再在此追踪。
@@ -62,7 +64,7 @@ so 也不安全，而且现在会从多个公共目录甚至其他模块的目�
 （`0x1fe`/`0x8e4`）的重试，SSC 和 AAC-ELD 也会触发；session restart 也一样。
 至少公共代码这块得保证不影响现有的 codec。
 
-- [ ] **R2.1 修 `l2hc_encoder_active` 的语义（根因）**
+- [x] **R2.1 修 `l2hc_encoder_active` 的语义（根因）** — 已实现，commit `5d77777`（2026-12-14）；做法改为 `CodecPlugin.needs_start_handle_fix` 标志（比原计划的 plugin 身份判断更干净，core 不硬编码 codec）；L2HC 48k/96k 有声不回归已验证，SSC/AAC-ELD 真机回归待补
   - 现状：`stack.cpp:64` 全局 bool（12-07 `799ffa4` 引入）；`route_generic_encoder()`
     `:193-200` 里 `__atomic_store_n(&l2hc_encoder_active, plugin != nullptr, ...)`。
     `codec_for_info()`（`codec_registry.cpp:32-38`）遍历**所有注册 plugin** 做 `matches()`；
@@ -77,7 +79,7 @@ so 也不安全，而且现在会从多个公共目录甚至其他模块的目�
   - 验收：SSC/AAC-ELD 真机播放时 logcat 无 `start_retry` / `handle_writeback`；
     L2HC START 失败时仍命中重试、`deviceIds` 蓝牙、`STARTED`。
 
-- [ ] **R2.2 修 session restart 的误触发门控**
+- [x] **R2.2 修 session restart 的误触发门控** — 已实现，commit `5d77777`；做法为新增 `note_l2hc_encoder_rate()` 专供 L2HC 置 pending（比参数化 `pending_codec` 更少改动），SSC/AAC-ELD 仍调 `note_encoder_rate()` 但不置 pending；L2HC session_restart 实测正常，SSC/AAC-ELD 回归待补
   - 现状：`observe_setup_codec()` `stack.cpp:125-142` 用
     `new_registered_codec = encoder_rate_pending` 把关，注释声称"只有我们的 codec 才会让
     encoder init 先于 setup_codec"。但 `note_encoder_rate()` 有**三个**调用点：
@@ -103,7 +105,8 @@ so 也不安全，而且现在会从多个公共目录甚至其他模块的目�
 
 **reviewer**：system_server 里拔插 A2DP 设备那段，我也不太敢合。
 
-- [ ] **R3.1 先定去留，不默认合**
+- [x] **✅ 已删除（2026-12-14 用户拍板）**：第一轮 `kRespectPeerCodec=true` 停强切后 codec 身份不再发生 AAC→L2HC 切换，A2 门控（`codec==L2HC && last==AAC`）零命中＝死代码；采样率也已证实只靠蓝牙进程 native `session_restart`（§5.19）。已从代码移除 `OutputRebuildProbe`/`SystemServerDexKit`/`onSystemServerStarting`，`scope.list` 删 `system`。方案 `docs/framework-hook-removal-plan.md`。**以下为决策前的历史档案，保留备查。**
+- [~] **R3.1 先定去留，不默认合** — 去留仍未决（待 maintainer）；但"按地址收窄影响面"已由 commit `e2fe44c` 实现（kPerDeviceCodecGate + sCodecByAddress + 槽空 last=0），双设备实测零串台零误触发。**未替换插拔机制本身，只是缩小其影响面**——穷举更轻替代（config-change -38 / 软重启 / 软重连无效）均失败，见 `docs/a2-fullcycle-lighter-alternatives.md` 等。
   - **它属于 A2 修复（断连重连首次 AAC→L2HC 扬声器无声），不是采样率切换本身。**
     采样率切换走的是另一条：`L2hcFeature.registerRateSwitchReconnect()`（`:141`）→
     `setCodecConfigPreference` reconfig 优先、poll 帧停滞才物理重连；只在物理重连后

@@ -21,8 +21,4 @@ public final class CodecInjectorModule extends XposedModule {
     @Override public void onPackageReady(XposedModuleInterface.PackageReadyParam param) {
         runtime.onPackageReady(param);
     }
-
-    @Override public void onSystemServerStarting(XposedModuleInterface.SystemServerStartingParam param) {
-        runtime.onSystemServerStarting(param);
-    }
 }
