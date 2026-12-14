@@ -110,6 +110,7 @@ const port::CodecPlugin kPlugin{
     build_header,
     packet_timestamp,
     make_config_adapter,
+    true,  // needs_start_handle_fix: 仅 L2HC 需要 START 句柄重试修复
 };
 }  // namespace
 

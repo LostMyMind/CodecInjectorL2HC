@@ -36,6 +36,9 @@ struct CodecPlugin {
     // `codec` 是活的 A2dpCodecConfig 对象（可能为空）；codec 可以从中读取
     // 框架状态，例如用户请求的采样率。
     bool (*make_config)(const void* codec, const uint8_t* peer, uint8_t* result);
+    // 该 codec 是否需要 AVDTP START 句柄重试修复（新注册 codec 的 SCB 无缓存句柄）。
+    // 默认初始化器让 SSC/AAC-ELD 与测试 fake codec 省略该字段时也通过 -Werror，零改动即被隔离。
+    bool needs_start_handle_fix = false;
 };
 
 constexpr size_t kMaxCodecs = 8;

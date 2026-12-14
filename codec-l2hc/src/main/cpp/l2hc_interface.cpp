@@ -300,7 +300,7 @@ void init(const port::PeerParams* peer, void* codec, Read read, Enqueue write) {
     read_pcm = read;
     enqueue = write;
     packets = Packetizer(mtu, allocate, write);
-    port::note_encoder_rate(sample_rate);
+    port::note_l2hc_encoder_rate(sample_rate);
     // 每个会话从档位的基准速率起步；自适应沿最高档向下走，固定档原地不动。
     //
     ladder_index = 0;

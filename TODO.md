@@ -1,137 +1,187 @@
 # TODO
 
-接手后的待办清单。
+> 状态基准：**2026-12-14 09:53**，分支 `fix` @ `e2fe44c`（已推 `origin/fix`），工作区干净。
+> ⚠️ R2.1/R2.2 已由 commit `5d77777` 实现、R3 门控收窄已由 `e2fe44c` 实现（下方 foo 项保留原始需求描述作档案，
+> 已完成项见各条 `[x]` 标注）；实时状态以 `docs/HANDOVER.md` §10 为准。
+> 本清单按 **PR #2 review 意见**整体重写（见 [PR-REVIEW-20261214](#pr-review-原文与核对)）；
+> 12-11/12-12 的旧待办（P3 `FindPeerSink`、A2 修复过程等）已随实验结束作废，历史留在
+> `docs/HANDOVER.md`、`docs/INVESTIGATION-SUMMARY-20261212.md` 与 git log，不再在此追踪。
+>
+> 优先级：**P0** = PR 合入阻塞项（reviewer 明确不放行）；**P1** = 合入前应补的护栏；**P2** = 后续清理。
+> 勾选框留空即未完成；做完把 `[ ]` 改成 `[x]` 并在括号里写验证方式。
 
-- 优先级：**P0** = 阻塞核心功能验证；**P1** = 影响回归防护与可维护性；**P2** = 清理与历史遗留。
-- 状态基准：2026-12-11 09:00 接手复核，分支 `fix` @ `20f89ac`。
-- 20:25 更新：断连重连首次落 AAC 的主线修法定为 §35 P3（hook `FindPeerSink` 入口）；方案已落盘 `docs/auto-connect-race-fix-plan.md` §35，**代码未写、未装机**，等用户过目后进入实现。
-- 20:27 更新：xref 实测发现 `FindPeerSink` 被 5 个函数共 8 处调用，全局 hook 会误伤（设置里选 codec / getconfig / setconfig）——门控收窄或改落点是**写代码前的前置条件**，见 §35.7。
-- 20:43 更新：探测版已装机，真机实测 **L2HC index=29 / AAC=1**（入参带 1 字节前缀）、**hook 入口 LR=原始调用点可用**（偏移 1840/2480 与旧 so 精确吻合）→ P3 门控定方案 1（LR 收窄），见 §35.7d。剩待验证 1：坏路径（设置里取消连接→再点连接）下 P3 是否有窗口——蓝牙开关重连是健康路径，不算复现。
-- 20:55 更新：坏路径已复现（用户确认扬声器出声），dumpsys 显示首次 AAC→L2HC 迟到 286ms，待验证 1 结案（§35.9.1）。**P3 门控实现方案落 §35.9.2 待过目**：改 w2=29 调原函数绕开 sink 偏移，LR 收窄防误伤。未写代码。
-- 勾选框留空即未完成；做完把 `[ ]` 改成 `[x]` 并在括号里写验证方式。
+## 不可违反的项目约定
 
----
-
-## P0
-
-- [ ] **闭环「耳机有声」—— 唯一还没验证的核心功能**
-  - 已确认（09:00 设备实测）：FreeClip 2 `C0:E5:79:96:5D:32` 已连接且 `<- ACTIVE`；
-    `Current Codec: L2HC`；`mCodecConfig` = L2HC / priority 1200000 / 48000 / 24bit / STEREO；
-    模块日志 `l2hc_vendor_config a=48000 b=320`、`l2hc_encoder_init a=48000 b=480`、
-    `l2hc_encoder_bitrate a=320 b=352`（掩码 0x0160）。
-  - 缺口：当时 `dumpsys bluetooth_manager` 的 A2DP TxQueue 计数全为 0 → **没有媒体在流**，
-    所以「无声」这次不构成任何证据。
-  - 做法：放一段音乐 → 复看 A2DP TxQueue 应开始增长；拉一次 btsnoop
-    （小米路径 `/data/misc/bluetooth/logs/btsnoop_hci_*.log`），用
-    `tools/btsnoop/avdtp_caps.py` 核对 RTP PT=96、RTP ts 步进 480、L2CAP 包长 413。
-  - 判据：耳朵里有声 + 蓝牙页徽标显示 L2HC + 码流与参考抓包逐字节一致。
-
-- [ ] **修复 AAC→L2HC 切换后 AVDTP 流不再启动（根因已定位，方案已定型，代码未实施）**
-  - **完整方案见 [`docs/codec-switch-fix-plan.md`](docs/codec-switch-fix-plan.md)** —— 根因、
-        修复步骤、待确认前提（Q1..Q5）、验收判据、回归清单都在那份文档里。
-  - **根因不在 L2HC**：切换后 `l2hc_vendor_config 48000/320`、`l2hc_encoder_init 48000/480`、
-        `l2hc_encoder_bitrate 320/0x0160` 与直连 L2HC **逐项相同**，CIE 也是同一串字节。
-        坏的是 **AVDTP 流的生命周期**：流停在 `Opened`，`AVDT_WriteReq` 再不被调用。
-  - **ROM 与 AOSP 的分叉**（决定性）：
-        AOSP `btif_av.cc`: `Reconfig done - calling startSession() to audio HAL`
-        → `btif_a2dp_source_start_session()`
-        本 ROM `btif_av.cc:2990`: `Reconfig done - Ignore calling startSession(), just update codec to audio HAL`
-        ROM 跳过的正是 `StartRequest → bta_av_do_start → AVDT_StartReq` 这条开流链路的唯一来源；
-        软件编码会话只收到一次 `updateAudioConfiguration`，音频 HAL 直接拒绝
-        （`ReportAudioConfigChanged invalid non-a2dpConfig type`）。
-  - 已排除：`end_session`+重建 HAL 会话（栈侧 transport 随之销毁）、
-        只重建不结束（ROM `start_session()` 有 `session_ == provider` 短路）、
-        强制 `start_session_internal()`（provider 收不到）。
-  - **mode 4 补发 START 是有效的**（修正早先的误判）：`AVDT_StartReq` 返回 0
-        （`avdtp_resumed a=9`），**对端确实回了** `bta_av_start_ok` →
-        `BTA_AV_START_EVT(0x4) status=0` → `OnEnter: state=Started`；
-        但紧接着 `BTIF_AV_SUSPEND_STREAM_REQ_EVT(0x1e)`（6 次）把流又挂起。
-  - **修复方案（A+B 两条，缺一不可）**：
-        A = 把 HAL 会话重建挪到 ROM `setup_codec` **之前**，让 PCM 配置走
-            「缓存 → 新会话补发」而不是「就地更新活会话」（HAL 会拒 pcmConfig）；
-        B = 恢复开流：优先调与 AOSP 同职责的 `btif_a2dp_source_start_session()`，
-            兜底继续补发 `AVDT_StartReq` 但改注入时机 + 有限重试。
-  - 调试开关已留在代码里：`adb shell setprop debug.codecinjector.restart 0..4`，
-        0=结束+立即重建 1=结束+延迟重建 2=只延迟重建 3=强制 start_session_internal
-        4=补发 AVDTP START。**定案后应删掉这个开关**（新方案定为 mode 5）。
+- **方案 3（接受 AAC 降级 / 一直 AAC）永久屏蔽**，不作为候选方案讨论或实施。
+- **先落盘、不自顾动手**：改代码/装机前把方案写进文档给用户过目。
+- **不要白名单**：门控只用运行时协商状态，不写死设备地址/型号。
+- **单变量实验 + 可回滚开关**：每次只加一个改动，带编译期 `constexpr bool` 开关。
+- **合 main 硬门槛**：洁净室 96k 未稳定前不合 main。稳定判据 = 真机耳朵 48k/96k 三档无杂音不回归
+  + 蓝牙 `deviceIds` + `state=STARTED`；仅离线差分或反汇编不算。
+- 验证只认：用户耳朵 + `dumpsys audio` 的 player `deviceIds`（非 `[3]`）；栈/HAL/Q6 日志单独不算。
 
 ---
 
-## P1
+## P0 — PR 合入阻塞项（reviewer 三条意见）
 
-- [ ] **修 `codec-l2hc/src/test/cpp/l2hc_codec_info_test.cpp` 的夹具（三处缺陷）**
-  - 产品代码 `codec-l2hc/src/main/cpp/l2hc_codec_info.cpp` **不需要改**，已复核正确。
-  - [ ] `kPeer` 由 12 字节换成真实 15 字节对端块
-        `0c 00 ff 7d 02 00 00 37 4c 02 14 01 60 08 00`
-        —— 补回码率高字节 `0x01`，并消除 `parse()` 读索引 12 的越界。
-        字节来源：`G:/L2HC/work/recon/P50P-FULL-DOSSIER.md:892`（GET_CAP 空口行）
-        与 `:1055`（SET_CONFIG 空口行）。
-  - [ ] 反例改为破坏索引 **7、8**（对端形状 marker 在 2，codec id 在其 +5/+6），
-        而不是现在的 5、6 —— 现在这处破坏是空操作，断言形同虚设。
-  - [ ] 补一条断言：`make_config()` 宣告的掩码 == 对方通告的掩码
-        （钉住「编码器档位必须落在宣告范围内」这条不变量，也就是 `20f89ac` 修的东西）。
-  - [ ] 重跑全量 native 测试，确认 9 个全绿（当前只有这一个红）。
-  - 判定依据（均为设备实测）：`12B fixture -> bitrate=0x6072`（期望 `0x0160`）；
-        `14B real -> bitrate=0x0160 codec=0x4c37 bits=0x02 rate=0x14`；
-        `other[5],[6]=0 -> is_l2hc=1`（期望 0）/ `other[7],[8]=0 -> is_l2hc=0`。
-  - 影响面：`src/test/cpp/` 不进任何 CMake 目标、不进 APK —— **改它不影响运行时行为**。
-        价值是给「耳机无声」那个 bug 补上唯一的离线回归护栏。
-  - 附注：该夹具自写出即为错（已二分确认 `310e05e`/`bd1c77d` 上同样失败），
-        `20f89ac` 只是把首个失败断言从第 30 行挪到第 48 行，没有引入回归。
+### R1. 编码器 so 的来源与加载路径
 
-- [ ] **清理遗留残留**
-  - 设备 `/data/local/tmp/`：`oldtest`、`tt_310e05e`、`tt_bd1c77d`
-    （早前二分用的测试二进制，logcat 里还留着它们的 SIGABRT 记录）。
-  - 工作区 `.cache/temp/verify/`：同一批二分用的临时源码。
+**reviewer**：华为的 `libl2hcV2.so` 不能进仓库，需要洁净室版实现；另外从 `/data/local/tmp` 这类目录加载
+so 也不安全，而且现在会从多个公共目录甚至其他模块的目录去找 so。最好改成从用户自己放的固定位置加载，
+找不到就跳过 L2HC。
+
+- [ ] **R1.1 华为 so 是否进仓库 —— 待 maintainer 决策**
+  - 现状：`app/src/main/jniLibs/arm64-v8a/libl2hcV2.so`（专有二进制，216632 B）打包在 APK 里；
+    上游 GPLv3 + 1.0.5 发布说明已声明"不再包含专有二进制"。reviewer 明确要求移除。
+  - **洁净室实现已划归独立项目** `l2hc-android-cleanroom`（`G:/l2hc-android-cleanroom`，MIT），
+    48k 三档真机通过、96k 仍杂音 —— **不在本 PR / 本 TODO 跟踪**（用户 12-14 决定）。
+  - ⚠️ **仍需拍板**：本 PR 是否继续打包华为 so？①保留 → 需 maintainer 接受授权例外；
+    ②移除 → L2HC 默认不可用，等独立项目产出洁净室 so。**不自顾动手。**
+  - 决策后验收：若选②，`git ls-files | grep libl2hcV2` 为空且 APK 无专有 so。
+
+- [ ] **R1.2 so 加载路径收窄到单一固定位置**
+  - 现状：`codec-l2hc/src/main/cpp/l2hc_vendor.cpp:30-36` `kFallbackPaths[]` 依次探
+    `/system/lib64`、`/data/misc/bluetooth`、`/data/adb/modules/l2hc17/...`、
+    `/data/adb/modules/l2hc/...`、`/data/local/tmp/`；再加 `:40-52` `sibling_path()`
+    从模块自身 native-lib 目录找。= reviewer 说的"多个公共目录 + 其他模块目录"。
+  - 做法：删掉 `kFallbackPaths` 全部条目与 `sibling_path()`；只留一个用户放置的固定路径
+    （建议 `/data/adb/codecinjector/l2hc/libl2hcV2.so`，允许外部覆盖，不写死设备），
+    一处 `dlopen`。单变量改动，加 `constexpr bool kFixedSoPathOnly = true;` 回退。
+  - 验收：`grep -E 'data/local/tmp|data/adb/modules|/system/lib64' l2hc_vendor.cpp` 无命中；
+    `adb logcat -s CodecInjector | grep l2hc_vendor_dlopen` 只出现一条路径尝试。
+
+- [ ] **R1.3 找不到 so 时跳过 L2HC，且不影响其它 codec**
+  - 现状：`vendor_open()`（`l2hc_vendor.cpp:101-112`）失败只打 `l2hc_vendor_unavailable`；
+    plugin 仍注册，`supports/index` 仍答 true → 选中后无声/扬声器。
+  - 做法：so 缺失时让 L2HC plugin 不进入注册集（或 `supports()` 返回 false），
+    **优雅降级为"列表里没有 L2HC"**，不是"有 L2HC 但没声"。复用运行时状态，不写白名单。
+  - 验收：移走 so → 设置里 L2HC 不可选、无 `l2hc_vendor_*` 报错、SSC/AAC-ELD 照常有声、
+    无 player 落到 `[3]` speaker；放回 so → 重启作用域后 L2HC 恢复。
+
+### R2. 公共代码不得影响 SSC 和 AAC-ELD
+
+**reviewer**：`l2hc_encoder_active` 对所有 plugin 都会是 true，所以 START 失败后按固定偏移
+（`0x1fe`/`0x8e4`）的重试，SSC 和 AAC-ELD 也会触发；session restart 也一样。
+至少公共代码这块得保证不影响现有的 codec。
+
+- [x] **R2.1 修 `l2hc_encoder_active` 的语义（根因）** — 已实现，commit `5d77777`（2026-12-14）；做法改为 `CodecPlugin.needs_start_handle_fix` 标志（比原计划的 plugin 身份判断更干净，core 不硬编码 codec）；L2HC 48k/96k 有声不回归已验证，SSC/AAC-ELD 真机回归待补
+  - 现状：`stack.cpp:64` 全局 bool（12-07 `799ffa4` 引入）；`route_generic_encoder()`
+    `:193-200` 里 `__atomic_store_n(&l2hc_encoder_active, plugin != nullptr, ...)`。
+    `codec_for_info()`（`codec_registry.cpp:32-38`）遍历**所有注册 plugin** 做 `matches()`；
+    `app/src/main/cpp/codecs.cpp:9-13` 从 baseline 就注册 SSC+AAC-ELD+L2HC 三个 →
+    SSC/AAC-ELD 命中时这个标志**同样为 true**，reviewer 判断属实（并非只在 upstream 才成立）。
+  - 但为何一直没暴露：`route_start_req()` `:210-246` 的重试只在原 START 返回非 0 时进入，
+    SSC/AAC-ELD 是原生 codec、SCB 句柄正常，START 通常成功 → 不进重试分支。
+    是"没有触发条件 + 没专门回归"，不是"门控正确"。门控本身仍是错的。
+  - 做法：标志改名/改语义为"当前是否为 L2HC"，只在该 plugin 确为 L2HC 时置 true
+    （按 plugin 身份或 codec index 判定，**不是** `plugin != nullptr`）。
+    `route_start_req()` `:210-246` 的门控随之收紧。加 `constexpr bool kStartRetryL2hcOnly = true;`。
+  - 验收：SSC/AAC-ELD 真机播放时 logcat 无 `start_retry` / `handle_writeback`；
+    L2HC START 失败时仍命中重试、`deviceIds` 蓝牙、`STARTED`。
+
+- [x] **R2.2 修 session restart 的误触发门控** — 已实现，commit `5d77777`；做法为新增 `note_l2hc_encoder_rate()` 专供 L2HC 置 pending（比参数化 `pending_codec` 更少改动），SSC/AAC-ELD 仍调 `note_encoder_rate()` 但不置 pending；L2HC session_restart 实测正常，SSC/AAC-ELD 回归待补
+  - 现状：`observe_setup_codec()` `stack.cpp:125-142` 用
+    `new_registered_codec = encoder_rate_pending` 把关，注释声称"只有我们的 codec 才会让
+    encoder init 先于 setup_codec"。但 `note_encoder_rate()` 有**三个**调用点：
+    `codec-l2hc/.../l2hc_interface.cpp:303`、`codec-ssc/.../ssc_codec.cpp:77`、
+    `codec-aeld/.../aeld_codec.cpp:88`（前两处是 11-30 baseline 就有，L2HC 那处 12-07 才加）
+    → SSC/AAC-ELD 切采样率/建链同样置 pending，会误触发 `endSession → startSession`
+    与 `Ignore calling startSession()` 兜底逻辑。这条比 R2.1 更实在（无需 START 失败即触发）。
+  - 做法：pending 带上 codec 身份（参数化 `note_encoder_rate(rate, plugin/index)` 或在
+    `encoder_rate_pending` 旁加 `pending_codec`），session restart 仅对 L2HC 生效；
+    保持 `:141` 的 `kSessionRestartOn` 开关与 `:135-139` 原意图一致。
+  - 验收：SSC UHQ 48↔96、AAC-ELD 48k 切换时 logcat 无 `session_restart`、
+    无 `startSession A2DP_SOFTWARE_ENCODING_DATAPATH` 的我们侧打点；音频不中断、不回到扬声器。
+    L2HC 48↔96 仍按 `docs/codec-switch-fix-plan.md` 命中且有声。
+
+- [ ] **R2.3 其余公共 hook 逐条过一遍"非 L2HC 短路"**
+  - 范围：`vendor_dispatch.cpp`、`stack.cpp:364-433` 的 `route_codec_info` /
+    `route_set_codec_config`、`:255-264` `observe_init`、`:368` `route_codec_info` 的
+    `codec_for_index` 分支。逐条确认非本模块 codec 走 original、不打点、不改写 config。
+  - 验收：SSC/AAC-ELD 在设置里选 codec、切码率、物理重连三类路径各 1 次，
+    `codec_for_info` 命中日志与 `set_config_result` 不出现 SSC/AAC-ELD 的 index。
+
+### R3. system_server 里拔插 A2DP 设备那段（A2 full cycle）
+
+**reviewer**：system_server 里拔插 A2DP 设备那段，我也不太敢合。
+
+- [x] **✅ 已删除（2026-12-14 用户拍板）**：第一轮 `kRespectPeerCodec=true` 停强切后 codec 身份不再发生 AAC→L2HC 切换，A2 门控（`codec==L2HC && last==AAC`）零命中＝死代码；采样率也已证实只靠蓝牙进程 native `session_restart`（§5.19）。已从代码移除 `OutputRebuildProbe`/`SystemServerDexKit`/`onSystemServerStarting`，`scope.list` 删 `system`。方案 `docs/framework-hook-removal-plan.md`。**以下为决策前的历史档案，保留备查。**
+- [~] **R3.1 先定去留，不默认合** — 去留仍未决（待 maintainer）；但"按地址收窄影响面"已由 commit `e2fe44c` 实现（kPerDeviceCodecGate + sCodecByAddress + 槽空 last=0），双设备实测零串台零误触发。**未替换插拔机制本身，只是缩小其影响面**——穷举更轻替代（config-change -38 / 软重启 / 软重连无效）均失败，见 `docs/a2-fullcycle-lighter-alternatives.md` 等。
+  - **它属于 A2 修复（断连重连首次 AAC→L2HC 扬声器无声），不是采样率切换本身。**
+    采样率切换走的是另一条：`L2hcFeature.registerRateSwitchReconnect()`（`:141`）→
+    `setCodecConfigPreference` reconfig 优先、poll 帧停滞才物理重连；只在物理重连后
+    首次协商落 AAC→L2HC 时**借道**本段。触发点在 `OutputRebuildProbe:212-215`
+    （`codec == L2HC && sLastA2dpCodec == AAC`），与采样率无关。
+  - 现状：`core/src/main/java/.../core/OutputRebuildProbe.java` 的 A2 full cycle
+    （`FORCE_FULL_CYCLE = true`，`OUTPUT_REBUILD_PROBE = true`）：在
+    `BtHelper.getCodecWithFallback` 命中 AAC→L2HC 时反射调
+    `makeA2dpDeviceUnavailableNow(address, AAC, false)` +
+    `makeA2dpDeviceAvailable(btInfo, L2HC, "codecinjector_a2")`，作用于 system_server，
+    涉及 services.jar 私有方法 + framework.jar APM 闸门（DexKit 匹配 + 精确签名兜底）。
+    `docs/HANDOVER.md` §8.5 记它是当前唯一有效修复，但它同时是 reviewer 最不放心的一段。
+  - 三条路落盘给用户/maintainer 选，**不自顾动手**：
+    ① 默认关（`FORCE_FULL_CYCLE=false`）+ 独立实验开关，只在明确打开时启用；
+    ② 拆成单独 PR，主 PR 只合编码器/公共代码隔离；
+    ③ 补"对现有 codec 无影响"的证据后再谈合入（需 SSC/AAC-ELD 冷启 + 物理重连 + 切码率全绿）。
+  - 验收（若最终合入）：坏路径指纹 `Ignore calling startSession()` 下
+    `unavailable/available_l2hc` + `createAudioPatch` + 蓝牙 `deviceIds` + `STARTED 1track`
+    五者齐全；同时 SSC/AAC-ELD 三条路径不触发 fullCycle。
 
 ---
 
-## P0 状态更新（2026-12-12 00:34）—— A2 主体打通，待最终耳朵闭环
+## P1 — 合入前应补的护栏
 
-- [x] 方向 A2（完整 unavailable→available cycle）实现并装机，
-      坏路径有效样本（00:25:33 / 00:31:44）均见 `Ignore calling startSession()` → A2 cycle →
-      `[bluetooth] createAudioPatch` → `state=STARTED 1track` → `deviceIds` 蓝牙。
-- [x] 证伪"停播后续命"担忧：8.5 分钟停播后复播 patch 复用、一次就位，Suspend count 全 0。
-- [x] 定论：手动切 codec ≠ 坏路径复现（无指纹）；坏路径必须含物理重连新建 session。
-- [x] **最终闭环（12:44 完成）**：用户耳朵确认「正常」+ 坏路径指纹
-      (`Ignore calling startSession()`) + A2 打点 (outfix unavailable/available_l2hc) +
-      `deviceIds:[490]` 蓝牙 + `STARTED 1track` + PCM 帧在写，五者齐全。P0 核心 bug 判为已修复。
-      见工作日志 12:44 条。
-- [ ] 00:10 "1.3s 迁移竞争"判断已作废，相关"缩短窗口"方案暂缓，不要据此改代码。
-- 详见 `docs/direction-a2-full-cycle-plan.md §7`。
+- [ ] **修 `codec-l2hc/src/test/cpp/l2hc_codec_info_test.cpp` 的夹具**（唯一一个红的 native 测试）
+  - `kPeer` 由 12B 换真实 15B `0c 00 ff 7d 02 00 00 37 4c 02 14 01 60 08 00`；
+    反例改破坏索引 7/8（现为 5/6，是空操作）；补"宣告掩码 == 公告掩码"断言；重跑 9 个全绿。
+  - 依据与影响面见旧 TODO 原文（git show `HEAD~:TODO.md`）——测试文件不进 APK，改它不影响运行时。
+- [ ] **CI/脚本加一道静态检查**：`git ls-files` 不得含 `*.so`（专有二进制防线），
+    且 `l2hc_vendor.cpp` 不得出现公共/他人模块 so 路径（R1.2 防线）。
 
----
+## P2 — 后续清理（不阻塞合入）
 
-## P2
+- [ ] **消除首连采样率抖动：48k 先建链再纠偏到 96k**（2026-12-14 真机观察）
+  - 现象：冷连/重连时栈 `request=0`、按 ROM 默认落 48k，持久化偏好却是 96k →
+    观察器 `L2hcFeature.java:668` 的 `correct_hz` 把 48k 纠回 96k，中间约 1 秒窗口
+    （`postDelayed 1000ms` + reconfig）。09:01 用户主动切换时无此问题（`request` 与偏好一致）。
+  - 代码根因：`L2hcFeature.java:621-623` 注释已记录——栈重连时把 selectable 的 48|96 掩码
+    写回 kUser，native `requested_rate_for()` 无显式请求时回落默认 48k。
+  - 做法（待落独立方案、单变量 + 开关）：让 `requested_rate_for()`（l2hc_codec_state.cpp:139）
+    在 `request=0` 时直接用 `preferred_rate()` 作为 want_hz，首连即按持久化偏好建链，
+    省掉纠偏。需确认不破坏"无偏好时用耳机声明最高档"的原语义（`:615` 注释）。
+  - 验收：冷连日志**无** `correct_hz`，首次 `l2hc_encoder_init` 即为持久化的 96k，耳朵有声、
+    `deviceIds` 蓝牙；无偏好（首次安装）时仍按耳机最高档。
+  - ⚠️ 独立优化，与 R2 隔离改动无关，不要混进 PR 的隔离提交。
 
-- [ ] **栈侧 vendor codec 表没有 0x4C37 条目** → 每次连接都打
-      `Unsupported codec vendor_id: 0x27d codec_id: 0x4c37`。
-      **信息性打印，不影响功能**（11-08 起就存在，48 个日志文件命中；栈照样协商、
-      照样发 CIE、照样跑编码器）。要消掉得改栈的 codec 注册表，与 L2HC 能否工作无关。
-- [ ] **`com.l2hc.mbb`（老项目 LSPosed 模块）仍 enabled 且 scope 含蓝牙进程**，与新模块并存。
-- [ ] **`echo_lcb_missing` 持续刷**（~5s 一行）：`desc_tick` 重试时 `find_lcb_by_bd`
-      拿不到 LCB。msgid 35 已发出，功能不受影响，但仍是噪声。
-- [ ] **`core/src/main/cpp/stack.cpp` 的硬编码**：栈库路径写死
-      `/apex/com.android.bt/lib64/libbluetooth_jni.so`，以及 `+0x1fe` 结构体偏移。
-      原作者既有代码，不在本次移植范围内；若将来要支持 Android 16，需单独处理。
-- [ ] **本机没有 host `clang++`**，`scripts/host-tests.sh` 跑不了。
-      两条路：装 host clang；或把脚本适配 NDK 交叉编译
-      （`aarch64-linux-android21-clang++`，需 `-static-libstdc++ -static-libgcc`，
-      否则 Bionic 报 "TLS segment is underaligned"），再 push 到设备运行。
+- [ ] 栈侧 vendor codec 表无 `0x4C37` 条目 → `Unsupported codec vendor_id: 0x27d` 刷屏；
+      信息性打印、不影响功能，要消得改栈注册表。
+- [ ] `echo_lcb_missing` 每 ~5s 一行噪声（`find_lcb_by_bd` 拿不到 LCB），功能不受影响。
+- [ ] `stack.cpp` 硬编码 `/apex/com.android.bt/lib64/libbluetooth_jni.so` 与 `+0x1fe`/`+0x8e4`
+      偏移（R2 收紧后仍存在），Android 16 支持需单独处理。
+- [ ] 本机无 host `clang++`，`scripts/host-tests.sh` 跑不了（装 clang 或适配 NDK 交叉编译）。
 
 ---
 
-## 环境备忘（接手时踩过的坑）
+## PR review 原文与核对
 
-| 项 | 值 |
-|---|---|
-| 分支 / HEAD | `fix` @ `20f89ac`（`main..fix` = 27 文件 / +1917 / −195） |
-| JDK | **21**：`G:/L2HC/work/tools/jdk-21.0.13.1+2`（AGP 9.5.2 要求 ≥21，17 会失败） |
-| Gradle | **9.9.2**：`G:/L2HC/work/tools/gradle-9.9.2-extract/gradle-9.9.2/bin/gradle` |
-| | wrapper 不能用：缓存 dist hash 对不上，会尝试重新下载并 `SocketTimeoutException` |
-| 代理 | `gradle -I G:/CodecInjector/work/gradle-proxy.init.gradle <task>`；该脚本从 `$HTTP_PROXY` 动态取端口，不要写死 |
-| NDK / CMake | NDK `30.0.16138531`、CMake `4.1.2`、SDK platform 37（`G:/L2HC/work/tools/android-sdk`） |
-| 设备 | `ed35afed` / 小米 17 Pro Max (2509FPN0BC) / Android 17 (API 37) |
-| Git Bash 坑 | `adb push`/`adb shell` 绝对路径要 `export MSYS_NO_PATHCONV=1` + `cygpath -w`；远端路径用 `//data/local/tmp/xxx` |
-| 抓包解析 | BR/EDR 的 L2CAP 是面向连接模式，CID 动态、**没有 PSM**，信令负载直接以 AVDTP 头开始；按 PSM 过滤会一条都找不到 |
-| 已装模块 | 仅 `io.github.wxxsfxyzm.codecinjector`；旧 KSU 模块已停用（`persist.l2hc.module_off=1`） |
+> 以下为用户转述的 PR #2 reviewer 意见，逐条附本次代码核对结果（2026-12-14，分支 `fix` @ `9b49bdd`）。
+
+1. 「华为的 `libl2hcV2.so` 不能进仓库。需要洁净室版实现。另外从 `/data/local/tmp` 这类目录加载 so
+   也不太安全，而且现在会从多个公共目录甚至其他模块的目录去找 so。最好改成从用户自己放的固定位置加载，
+   找不到就跳过 L2HC。」
+   - ✅ 属实：`l2hc_vendor.cpp:30-36` 五个 fallback 路径含 `/data/local/tmp` 与两个
+     `/data/adb/modules/<他人模块>/...`；`:40-52` 再从模块 so 同目录找；华为 so 打包在仓库。
+
+2. 「改动波及到了 SSC 和 AAC-ELD。`l2hc_encoder_active` 对所有 plugin 都会是 true，所以 START 失败后
+   那段按固定偏移（`0x1fe`/`0x8e4`）的重试，SSC 和 AAC-ELD 也会触发；session restart 也一样。
+   至少公共代码这块得保证不影响现有的 codec。」
+   - ✅ 属实（两处）：`codecs.cpp:9-13` 注册 SSC+AAC-ELD+L2HC 三 plugin，`codec_for_info` 遍历全部
+     → `stack.cpp:195` 对 SSC/AAC-ELD 也置 true，`:210-246` 的 `0x1fe` 重试门控失效
+     （但需 START 失败才进重试，故一直没暴露）；`note_encoder_rate` 三个调用点使
+     `encoder_rate_pending` 对 SSC/AAC-ELD 也置位 → `:141` session restart 会误触发。
+   - ⚠️ **更正 12-14 早间的错误说法**：此前写"fix 只有 L2HC 单 plugin、只在 upstream 暴露"是错的。
+     三 plugin 从 baseline 就在，就在 fix 上可直接测；缺的是对 SSC/AAC-ELD 的专门回归。
+
+3. 「system_server 里拔插 A2DP 设备那段，我也不太敢合。」
+   - ✅ 对应 `OutputRebuildProbe.java` 的 A2 full cycle（反射改 AudioDeviceInventory +
+     APM）。不做技术辩解，按 R3.1 三条路交给用户/maintainer 决策。
