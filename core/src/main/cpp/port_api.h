@@ -15,9 +15,10 @@ void info(const char* event, int a, int b);
 // switched and steered from Java.
 DolbyHalStage& spatial();
 
-// Called by a codec's encoder init with the PCM rate of the session being set up (before the stack's
-// setup_codec), so the audio HAL session is restarted when the rate changes.
+// 通用 rate 上报：只记录 PCM 速率，不再触发 HAL 会话重建（SSC/AAC-ELD 走这条）。
 void note_encoder_rate(uint32_t rate);
+// L2HC 专用：记录速率并置 pending，触发 HAL 会话重建（见 docs/l2hc-isolation-plan.md）。
+void note_l2hc_encoder_rate(uint32_t rate);
 
 // Sample-rate preference from the developer option, written by the codec's JNI
 // nativeSetRate96k(). 48000 or 96000. Read by codec_info routing so the

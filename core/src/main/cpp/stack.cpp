@@ -95,6 +95,10 @@ void free_object(void* object, size_t size) { sized_delete(object, size); }
 // last blocker (see docs/q6-restore-plan.md). Flip to false to fully disable.
 constexpr bool kSessionRestartOn = true;
 
+// PR review R2: 把 START 句柄修复与 HAL 会话重建限制在声明需要的 codec。
+// false = 恢复改动前的全局行为（任意注册 codec 都会触发）。见 docs/l2hc-isolation-plan.md。
+constexpr bool kIsolateL2hcHooks = true;
+
 // Audio HAL software session restart on a PCM rate change / codec switch. When the stack
 // reconfigures the active stream MIUI prints "Ignore calling startSession()" and only
 // ends the old offload session; the new A2DP_SOFTWARE_ENCODING_DATAPATH session is never
@@ -192,7 +196,10 @@ const EncoderInterface* route_encoder(const uint8_t* codec) {
 // 对其它所有 codec 调用原 dispatcher。
 const EncoderInterface* route_generic_encoder(const uint8_t* codec) {
     const CodecPlugin* plugin = codec_for_info(codec);
-    __atomic_store_n(&l2hc_encoder_active, plugin != nullptr, __ATOMIC_RELAXED);
+    // 仅对声明需要 START 句柄修复的 codec（当前只有 L2HC）置位。
+    // 隔离关闭时恢复旧行为：任意注册 codec 都置 true。
+    const bool needs_fix = plugin && (plugin->needs_start_handle_fix || !kIsolateL2hcHooks);
+    __atomic_store_n(&l2hc_encoder_active, needs_fix, __ATOMIC_RELAXED);
     if (plugin) {
         const EncoderInterface* result = plugin->encoder();
         if (logs_left(&vendor_logs)) info("generic_encoder", result != nullptr, plugin->index);
@@ -703,6 +710,13 @@ int remove_hook(void* target) {
 DolbyHalStage& spatial() { return stage; }
 
 void note_encoder_rate(uint32_t rate) {
+    encoder_rate = rate;
+    // 隔离后：通用 rate 上报不再触发 HAL 会话重建（SSC/AAC-ELD 走这条）。
+    // 关闭开关时恢复旧行为。L2HC 用 note_l2hc_encoder_rate() 显式置 pending。
+    if (!kIsolateL2hcHooks) encoder_rate_pending = true;
+}
+
+void note_l2hc_encoder_rate(uint32_t rate) {
     encoder_rate = rate;
     encoder_rate_pending = true;
 }
