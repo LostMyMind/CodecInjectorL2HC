@@ -12,6 +12,10 @@ namespace {
 
 using port::info;
 
+// 2026-12-14 R1.2（用户拍板）：只从 app 自身 native lib 目录加载 so，不再翻公共目录和他人模块目录。
+// false = 恢复旧的 5 条 fallback 行为，一键回退。见 docs/so-path-hardening-plan.md。
+constexpr bool kAppLocalSoOnly = true;
+
 using GetSize = int (*)(uint32_t*);
 using Init = int (*)(void**, void*, int);
 using ParamFn = int (*)(void*, void*);
@@ -51,13 +55,16 @@ bool sibling_path(char* out, size_t capacity) {
     return true;
 }
 
-void* try_open(const char* path) {
+// source: 0 = app 自身 native lib 目录（唯一保留路径），1 = 旧 fallback（仅回退分支）。
+// 打点的 a 参数记 source，便于 logcat 区分本次尝试究竟走了哪条路径。
+void* try_open(const char* path, int source) {
     void* handle = dlopen(path, RTLD_NOW);
     if (!handle) {
         const char* error = dlerror();
-        info("l2hc_vendor_dlopen", 0, error && error[0] ? 1 : 0);
+        info("l2hc_vendor_dlopen", source, error && error[0] ? 1 : 0);
         return nullptr;
     }
+    info("l2hc_vendor_loaded", source, 0);
     auto gs = reinterpret_cast<GetSize>(dlsym(handle, "AudioL2hcEncGetSize"));
     auto vi = reinterpret_cast<Init>(dlsym(handle, "AudioL2hcEncInit"));
     auto gp = reinterpret_cast<ParamFn>(dlsym(handle, "AudioL2hcEncGetParam"));
@@ -102,10 +109,13 @@ bool vendor_open() {
     if (lib && state && apply) return true;
     char sibling[512];
     if (sibling_path(sibling, sizeof(sibling))) {
-        lib = try_open(sibling);
+        lib = try_open(sibling, 0);
     }
-    for (size_t i = 0; !lib && i < sizeof(kFallbackPaths) / sizeof(kFallbackPaths[0]); ++i) {
-        lib = try_open(kFallbackPaths[i]);
+    // 仅开关关闭（回退基线）时才翻旧公共目录 / 他人模块目录；默认 false 不进此分支。
+    if (!kAppLocalSoOnly) {
+        for (size_t i = 0; !lib && i < sizeof(kFallbackPaths) / sizeof(kFallbackPaths[0]); ++i) {
+            lib = try_open(kFallbackPaths[i], 1);
+        }
     }
     if (!lib) info("l2hc_vendor_unavailable", 0, 0);
     return lib != nullptr;
