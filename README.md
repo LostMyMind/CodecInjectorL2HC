@@ -23,6 +23,9 @@ Tested with Galaxy Buds4 Pro and AirPods Pro 3.
   frame header. The module encodes it with its own implementation on libopus (`third_party/opus`,
   `codec-ssc/src/main/cpp/open`); no Samsung code is included. Verified with Galaxy Buds4 Pro at
   every bitrate (UHQ 584/291/152 kbps, 48 kHz 192/128/88 kbps).
+  [Coding loss benchmark](docs/ssc-benchmark.md): at 291–584 kbps every 1/3 octave from 25 Hz to
+  48 kHz stays within 0.3 dB of the input, loudness unchanged; 152 kbps (the lowest adaptive step)
+  is band-limited to 16 kHz by the format.
 - **Galaxy Buds manager integration.** Its 360 audio, head tracking and UHQ ("advanced sound
   quality") switches drive this implementation; UHQ is stored per device.
 
