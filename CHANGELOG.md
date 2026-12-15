@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.7 (2026-12-15)
 
 - **Head tracking recenters adaptively** (Galaxy Buds and AirPods), after Apple's "bleed to zero"
   centering instead of AOSP's fixed 6 s of stillness:
@@ -16,6 +16,9 @@
 - **Fixed: switching between SSC / AAC-ELD and a built-in codec (AAC, SBC, ...) during a
   connection** was silent, or fell back to the phone speaker on the way back. HyperOS' stack does
   not start the audio HAL session for the new codec on such a switch; the module now does.
+- README links the SSC coding loss benchmark from the encoder's description.
+- DexKit 2.3.1.
+- The KernelSU module `spatializer-zn` is unchanged since 1.0.6.
 
 ## 1.0.6 (2026-12-14)
 
