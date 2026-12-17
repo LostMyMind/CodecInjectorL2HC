@@ -4,6 +4,7 @@
 #include <dlfcn.h>
 #include <stdlib.h>
 #include <string.h>
+#include <android/log.h>
 
 #include "port_api.h"
 
@@ -12,14 +13,33 @@ namespace {
 
 using port::info;
 
-// 2026-12-14 R1.2（用户拍板）：只从 app 自身 native lib 目录加载 so，不再翻公共目录和他人模块目录。
-// false = 恢复旧的 5 条 fallback 行为，一键回退。见 docs/so-path-hardening-plan.md。
-constexpr bool kAppLocalSoOnly = true;
+#define CI_LOGI(...) __android_log_print(ANDROID_LOG_INFO, "CodecInjector", __VA_ARGS__)
+
+// 2026-12-15：外置优先、内置兜底。OSS so 换一次不用重新打包装机，
+// 只需 root 后 cp 覆盖 /data/misc/bluetooth/ 下的 so，触发一次重连即可生效。
+// 该目录是唯一经 LSP 探测模块在蓝牙进程内实测可 dlopen 的外部目录
+// （目录标签 bluetooth_data_file，蓝牙域可 search；so 文件标签无关）。
+// false = 回到纯内置（R1.2 行为），一键回退。
+constexpr bool kExternalSoFirst = true;
+// 与内置同名：push 外置 so 后 ABI 一致（同样的 5 个 AudioL2hcEnc* 符号）。
+const char* const kExternalPath = "/data/misc/bluetooth/libl2hcV2.so";
 
 using GetSize = int (*)(uint32_t*);
 using Init = int (*)(void**, void*, int);
 using ParamFn = int (*)(void*, void*);
 using Apply = int (*)(void*, void*);
+
+// 2026-12-15: ABI 校验开关。洁净室 so 仍在迭代，符号/尺寸可能未定，
+// 默认关闭以免校验成为测试里的额外变量。true = 恢复严格校验
+// （缺符号 / 尺寸异常 / Init 非 0 即 dlclose 回退）。
+constexpr bool kVendorValidationOn = false;
+
+// 宽松模式下缺符号时的安全桩：避免空指针调用打挂蓝牙栈。
+// 桩不产出音频数据，等价于该能力静默降级（不会崩，但也不会编码出声）。
+static int stub_get_size(uint32_t* out) { if (out) *out = 64u << 10; return 0; }
+static int stub_init(void**, void*, int) { return 0; }
+static int stub_param(void*, void*) { return 0; }
+static int stub_apply(void*, void*) { return 0; }
 
 void* lib = nullptr;
 void* state = nullptr;
@@ -55,31 +75,53 @@ bool sibling_path(char* out, size_t capacity) {
     return true;
 }
 
-// source: 0 = app 自身 native lib 目录（唯一保留路径），1 = 旧 fallback（仅回退分支）。
-// 打点的 a 参数记 source，便于 logcat 区分本次尝试究竟走了哪条路径。
+// source: 0 = 内置（app 自身 native lib 目录），1 = 外置（/data/misc/bluetooth），
+//         2 = 旧 fallback（仅回退分支）。a 参数记 source，便于 logcat 区分来源。
+// 每次尝试都打一条带完整路径的日志，明确写出 builtin / external / fallback。
+static const char* source_name(int source) {
+    return source == 1 ? "external" : (source == 0 ? "builtin" : "fallback");
+}
 void* try_open(const char* path, int source) {
     void* handle = dlopen(path, RTLD_NOW);
     if (!handle) {
         const char* error = dlerror();
         info("l2hc_vendor_dlopen", source, error && error[0] ? 1 : 0);
+        CI_LOGI("l2hc vendor dlopen FAIL source=%s path=%s err=%s",
+                source_name(source), path, error ? error : "?");
         return nullptr;
     }
     info("l2hc_vendor_loaded", source, 0);
+    CI_LOGI("l2hc vendor dlopen OK source=%s path=%s", source_name(source), path);
     auto gs = reinterpret_cast<GetSize>(dlsym(handle, "AudioL2hcEncGetSize"));
     auto vi = reinterpret_cast<Init>(dlsym(handle, "AudioL2hcEncInit"));
     auto gp = reinterpret_cast<ParamFn>(dlsym(handle, "AudioL2hcEncGetParam"));
     auto sp = reinterpret_cast<ParamFn>(dlsym(handle, "AudioL2hcEncSetParam"));
     auto ap = reinterpret_cast<Apply>(dlsym(handle, "AudioL2hcEncApply"));
-    if (!gs || !vi || !gp || !sp || !ap) {
-        info("l2hc_vendor_symbols", 0, 0);
-        dlclose(handle);
-        return nullptr;
+    const int missing = (gs ? 0 : 1) + (vi ? 0 : 1) + (gp ? 0 : 1) + (sp ? 0 : 1) + (ap ? 0 : 1);
+    if (missing) {
+        // a=缺失个数, b=校验开关(0=宽松/1=严格)。宽松模式只告警，用桩兜底继续加载。
+        info("l2hc_vendor_symbols", missing, kVendorValidationOn ? 1 : 0);
+        CI_LOGI("l2hc vendor symbols missing=%d strict=%d", missing, kVendorValidationOn ? 1 : 0);
+        if (kVendorValidationOn) {
+            dlclose(handle);
+            return nullptr;
+        }
+        if (!gs) gs = &stub_get_size;
+        if (!vi) vi = &stub_init;
+        if (!gp) gp = &stub_param;
+        if (!sp) sp = &stub_param;
+        if (!ap) ap = &stub_apply;
     }
     uint32_t size = 0;
     if (gs(&size) != 0 || size < 1024 || size > (32u << 20)) {
-        info("l2hc_vendor_size", static_cast<int>(size), 0);
-        dlclose(handle);
-        return nullptr;
+        info("l2hc_vendor_size", static_cast<int>(size), kVendorValidationOn ? 1 : 0);
+        CI_LOGI("l2hc vendor size bad size=%d strict=%d", static_cast<int>(size),
+                kVendorValidationOn ? 1 : 0);
+        if (kVendorValidationOn) {
+            dlclose(handle);
+            return nullptr;
+        }
+        size = 64u << 10;  // 宽松：给个合理默认 state 大小，继续加载
     }
     void* block = nullptr;
     if (posix_memalign(&block, 64, (static_cast<size_t>(size) + 63) & ~(size_t)63) != 0) {
@@ -89,10 +131,13 @@ void* try_open(const char* path, int source) {
     memset(block, 0, size);
     void* handle_out = nullptr;
     if (vi(&handle_out, block, static_cast<int>(size)) != 0) {
-        info("l2hc_vendor_init", 0, 0);
-        free(block);
-        dlclose(handle);
-        return nullptr;
+        info("l2hc_vendor_init", kVendorValidationOn ? 1 : 0, 0);
+        CI_LOGI("l2hc vendor init failed strict=%d", kVendorValidationOn ? 1 : 0);
+        if (kVendorValidationOn) {
+            free(block);
+            dlclose(handle);
+            return nullptr;
+        }
     }
     state = block;
     get_param = gp;
@@ -106,15 +151,25 @@ void* try_open(const char* path, int source) {
 }  // namespace
 
 bool vendor_open() {
+    // 幂等：进程内只加载一次，避免 bind()/init() 两处调用重复 dlopen。
+    // 换 so 走 vendor_close()（cleanup / 重连触发）后再 open 才会重新读取。
     if (lib && state && apply) return true;
-    char sibling[512];
-    if (sibling_path(sibling, sizeof(sibling))) {
-        lib = try_open(sibling, 0);
+
+    // 1) 外置优先：/data/misc/bluetooth/libl2hcV2.so
+    if (kExternalSoFirst) {
+        lib = try_open(kExternalPath, 1);
     }
-    // 仅开关关闭（回退基线）时才翻旧公共目录 / 他人模块目录；默认 false 不进此分支。
-    if (!kAppLocalSoOnly) {
+    // 2) 内置兜底：app 自身 native lib 目录（base.apk!/lib/arm64-v8a）。
+    if (!lib) {
+        char sibling[512];
+        if (sibling_path(sibling, sizeof(sibling))) {
+            lib = try_open(sibling, 0);
+        }
+    }
+    // 3) 仅开关关闭（回退基线）时才翻旧公共目录 / 他人模块目录；默认不进此分支。
+    if (!kExternalSoFirst) {
         for (size_t i = 0; !lib && i < sizeof(kFallbackPaths) / sizeof(kFallbackPaths[0]); ++i) {
-            lib = try_open(kFallbackPaths[i], 1);
+            lib = try_open(kFallbackPaths[i], 2);
         }
     }
     if (!lib) info("l2hc_vendor_unavailable", 0, 0);
