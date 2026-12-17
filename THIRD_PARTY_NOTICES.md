@@ -56,7 +56,7 @@ implementation in `codec-aeld` is independent; none of their code is included.
 
 ### DexKit
 
-`org.luckypray:dexkit:2.3.0`, unmodified (<https://github.com/LuckyPray/DexKit/tree/2.3.0>). Its
+`org.luckypray:dexkit:2.3.1`, unmodified (<https://github.com/LuckyPray/DexKit/tree/2.3.1>). Its
 Java/Kotlin part is licensed under the Apache License 2.0 and its native `Core/` under the GNU LGPL
 3.0 (<https://github.com/LuckyPray/DexKit#license>). Used to locate obfuscated methods of the Galaxy
 Buds manager.
