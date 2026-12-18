@@ -23,7 +23,14 @@ constexpr size_t kBufferBytes = 0x1010;
 constexpr uint16_t kMediaOffset = 23;  // BT_HDR + 给 AVDTP/RTP 头预留的空间
 constexpr size_t kRtpHeaderSize = 12;
 constexpr size_t kPayloadHeaderSize = 1;
-constexpr size_t kMaxFrameBytes = 1400;
+// 96 kHz / 24-bit / 960 kbps 的 10 ms 帧是 1200 B；2048 给 vendor 的帧头
+// 和码率抖动留出余量。1400 时 vendor 多写十几字节就会返回 -1，
+// send_frames() 随即置 faulted，表现为「960 档几秒后彻底静音」。
+// kBufferBytes(0x1010) - BT_HDR - kMediaOffset 约 4050 B，2048 仍安全。
+constexpr size_t kMaxFrameBytes = 2048;
+// 单个 ACL 分片 enqueue 失败时最多重发的次数（0 = 关闭，回到基线行为）。
+// enqueue 回调拿走包所有权（成功失败都一样），所以每次重发都重新分配一块。
+constexpr int kMaxFragmentAttempts = 3;  // 首次 + 2 次重发
 constexpr size_t kPayloadMax = kBufferBytes - sizeof(BtHdr) - kMediaOffset;
 
 // 在栈缓冲里构造包并逐个交给 enqueue 回调，无论结果如何包归回调所有。
@@ -37,11 +44,13 @@ public:
     uint32_t enqueue_fail() const { return enqueue_fail_; }
 
     // 把一个编码帧切成 MTU 大小的片；每片在数据块前带 1 字节头。
-    // 整帧发完后时间戳递增 frame_samples。帧为空或分配失败时返回 false。
-    //
-    //
+    // 帧为空、分配失败或所有分片都发送失败时返回 false。
+    // 成功时**不**推进时间戳；调用方必须在整帧成功后调用 commit()。
+    // 这样 enqueue 失败的一帧不会把 RTP 时钟推到未送达的音频上。
     bool emit(const uint8_t* frame, size_t size, uint32_t pcm_bytes, uint32_t frame_samples);
-    void reset() { timestamp_ = 0; sequence_ = 0; }
+    // 仅在 emit() 成功后调用：按该帧的采样数推进时间戳。
+    void commit() { timestamp_ += pending_samples_; pending_samples_ = 0; }
+    void reset() { timestamp_ = 0; sequence_ = 0; pending_samples_ = 0; }
 
 private:
     Allocate allocate_ = nullptr;
@@ -49,6 +58,7 @@ private:
     size_t capacity_ = 0;
     uint32_t timestamp_ = 0;
     uint16_t sequence_ = 0;
+    uint32_t pending_samples_ = 0;  // emit() 成功但尚未 commit() 的帧采样数
     uint32_t enqueue_ok_ = 0;
     uint32_t enqueue_fail_ = 0;
 };

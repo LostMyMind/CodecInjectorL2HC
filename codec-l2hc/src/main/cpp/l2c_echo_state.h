@@ -58,6 +58,9 @@ public:
     // 那一刻它还没有地址）。
     bool negotiated_recent() const;
     bool negotiated(const uint8_t bd[6]) const;
+    // 最近一次完成 audio-SDP 交换的对方地址；空间音效命令注入要沿这条
+    // 已建立的 Hiecho 链路发送。没有命中返回 false。
+    bool recent_bd(uint8_t out[6]) const;
 
     // 记住我们发出的一帧，并检测入站帧是否是从 l2cu_process_echo_data
     // 回环回来的、我们自己的回声。CRC + 长度足够判断：回声是逐字节相同的。

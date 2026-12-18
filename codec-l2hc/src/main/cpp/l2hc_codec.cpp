@@ -14,6 +14,7 @@
 
 #include "l2c_echo_hook.h"
 #include "l2hc_codec_info.h"
+#include "l2hc_spatial.h"
 #include "l2hc_codec_state.h"
 #include "l2hc_codec_table.h"
 #include "l2hc_interface.h"
@@ -30,6 +31,9 @@ bool bind_encoder(const port::StackApi& stack) {
     // （对方只提供 AAC）。失败不致命：codec 照样 bind。
     // 失败不致命：codec 照样 bind。
     echo::install(stack);
+    // 华为原版空间音效：读系统属性决定是否透传 / 重发抓包命令。
+    // 默认 mode=0，完全不介入；属性缺失或非法帧只记日志，不影响 codec bind。
+    spatial::install();
 
     const port::EncoderInterface* encoder = bind(stack);
     if (!encoder) {
