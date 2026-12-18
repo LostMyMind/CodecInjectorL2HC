@@ -34,6 +34,13 @@ using Apply = int (*)(void*, void*);
 // （缺符号 / 尺寸异常 / Init 非 0 即 dlclose 回退）。
 constexpr bool kVendorValidationOn = false;
 
+// 2026-12-18：配置写后读回。宽松符号模式下缺符号用桩、SetParam 失败可能被吞，
+// 96k + 640/960 这种组合一旦被库拒绝，编码器其实还跑在旧参数上，
+// 线上就出现「显示 960 实际 320」或干脆无声。读回不一致即拒绝起流，
+// 让上层走 cleanup 优雅跳过，而不是半吊子出声。
+// false = 回到基线（set_param 成功即认为生效）。
+constexpr bool kVendorConfigReadback = true;
+
 // 宽松模式下缺符号时的安全桩：避免空指针调用打挂蓝牙栈。
 // 桩不产出音频数据，等价于该能力静默降级（不会崩，但也不会编码出声）。
 static int stub_get_size(uint32_t* out) { if (out) *out = 64u << 10; return 0; }
@@ -199,6 +206,18 @@ bool vendor_configure(uint32_t rate, int bits, int channels, int frame, int bitr
     if (!set_param || set_param(state, &params) != 0) {
         info("l2hc_vendor_reject", bitrate, frame);
         return false;
+    }
+    // 写后读回：确认库真的接受了这档参数。桩函数（stub_param）不保存状态，
+    // 读回必然不一致——这正是期望：宁可拒绝起流，也不要「codec 已连接但没声」。
+    if (kVendorConfigReadback && get_param) {
+        VendorParams verify{};
+        if (get_param(state, &verify) != 0 ||
+            verify.rate != params.rate || verify.bits != params.bits ||
+            verify.channels != params.channels || verify.frame != params.frame ||
+            verify.bitrate != params.bitrate) {
+            info("l2hc_vendor_mismatch", bitrate, static_cast<int>(verify.bitrate));
+            return false;
+        }
     }
     current = params;
     info("l2hc_vendor_config", static_cast<int>(rate), bitrate);

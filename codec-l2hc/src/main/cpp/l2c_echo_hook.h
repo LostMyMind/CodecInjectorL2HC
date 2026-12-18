@@ -26,6 +26,12 @@ bool install(const port::StackApi& stack);
 void set_enabled(bool enabled);
 bool is_enabled();
 
+// 沿最近一次完成 audio-SDP 的链路发送一帧原始 Hiecho 帧（含 0x3F 请求头）。
+// 供「华为原版空间音效」的命令注入使用：调用方负责帧内容与 CRC，
+// 本函数只做地址解析和底层发送。未安装/无 LCB 时返回 false，不影响正常出声。
+// 该调用可能来自非 L2CAP 线程；缓冲区由调用方持有到返回。
+bool send_raw_frame(const uint8_t* frame, size_t len);
+
 }  // namespace echo
 }  // namespace l2hc
 

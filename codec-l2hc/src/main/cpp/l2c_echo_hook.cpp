@@ -491,5 +491,12 @@ void set_enabled(bool enabled) {
 
 bool is_enabled() { return g_enabled.load(std::memory_order_relaxed); }
 
+bool send_raw_frame(const uint8_t* frame, size_t len) {
+    if (!frame || len < 2 || len > 0xffff || !send_peer_req || !find_lcb_by_bd) return false;
+    uint8_t bd[6];
+    if (!state.recent_bd(bd)) return false;
+    return send_request(bd, frame, static_cast<int>(len));
+}
+
 }  // namespace echo
 }  // namespace l2hc

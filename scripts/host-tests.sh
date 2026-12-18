@@ -48,7 +48,9 @@ done
 # 不依赖 Android 的模块，所以能在主机上编译运行，无需栈源码。
 # Hiecho 的应答规则（l2c_echo_rsp）也只依赖协议层与会话状态，一并纳入。
 for test in "$root"/codec-l2hc/src/test/cpp/*_test.cpp; do
-    run "$test" -I"$l2hc" "$l2hc/l2hc_codec_info.cpp" "$l2hc/l2c_echo_protocol.cpp" \
-        "$l2hc/l2c_echo_state.cpp" "$l2hc/l2c_echo_rsp.cpp"
+    # l2hc_packet.cpp 只需要 core 的 a2dp_types.h（header-only），
+    # 加进来给封包层的分片重试 / 时间戳提交测试用。
+    run "$test" -I"$l2hc" -I"$core" "$l2hc/l2hc_codec_info.cpp" "$l2hc/l2hc_packet.cpp" \
+        "$l2hc/l2c_echo_protocol.cpp" "$l2hc/l2c_echo_state.cpp" "$l2hc/l2c_echo_rsp.cpp"
 done
 exit "$failed"

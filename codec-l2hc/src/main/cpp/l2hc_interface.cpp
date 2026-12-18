@@ -12,6 +12,7 @@
 #include "codec_object.h"
 #include "l2hc_codec_info.h"
 #include "l2hc_packet.h"
+#include "l2hc_spatial.h"
 #include "l2hc_vendor.h"
 #include "port_api.h"
 
@@ -57,6 +58,16 @@ constexpr uint32_t kAbrEvalMs = 1000;      // 每秒评估一次失败差值
 constexpr uint32_t kAbrDownFails = 3;      // 窗口内 >=3 次失败 => 降档
 constexpr uint32_t kAbrUpTicks = 30;       // 30 秒零失败才允许升档
 constexpr uint64_t kAbrCooldownUs = 60ULL * 1000 * 1000;  // 降档后 60 秒冷却
+
+// 固定高档位（>=528 kbps）的 ACL 拥塞护栏。自适应模式本来就会沿阶梯降档，
+// 但用户选了固定 640/960 时 abr_evaluate() 直接返回，ACL 一拥塞就连续丢帧、
+// 表现为卡/爆音。护栏只在持续失败时一次性降到声明档位的最高值（通常 320），
+// 本次会话不再回升；下次 init() 仍从用户选的档位起步。
+// false = 回到当前 main 行为（固定档位完全不降）。
+constexpr bool kHighTierGuard = true;
+constexpr uint32_t kGuardMinKbps = 528;
+constexpr uint32_t kGuardDownFails = kAbrDownFails * 2;  // 比自适应更保守
+constexpr uint32_t kGuardSafeKbps = 320;                 // 声明档位里公认稳定档
 
 // 阶梯没建起来（还没有协商结果）时的兜底：参考抓包的 320 kbps。
 constexpr uint32_t kFallbackBitrate = 320;
@@ -172,6 +183,10 @@ uint32_t abr_last_fail;                 // 上次评估时的 enqueue_fail() 快
 uint64_t abr_last_eval;                 // 上次评估的单调时间
 uint32_t abr_clean_ticks;               // 连续无写失败的 1 秒窗口数
 uint64_t abr_last_down;                 // 上次降档的时间
+// 高档位护栏状态（单变量，仅 quality_mode != 0 时使用）。
+uint32_t guard_last_fail;
+uint64_t guard_last_eval;
+bool guard_tripped = false;             // 本次会话是否已降档（不再回升）
 
 uint64_t now_us() {
     timespec ts;
@@ -193,6 +208,9 @@ void reset() {
     abr_last_fail = 0;
     abr_clean_ticks = 0;
     abr_last_down = 0;
+    guard_last_eval = 0;
+    guard_last_fail = 0;
+    guard_tripped = false;
     packets.reset();
 }
 
@@ -243,6 +261,36 @@ void abr_evaluate(uint64_t now) {
     } else {
         abr_clean_ticks = 0;  // 少量失败：保持，既不升也不降
     }
+}
+
+// 固定高档位护栏：只在 quality_mode != 0 且当前码率 >= kGuardMinKbps 时工作。
+// 与 abr_evaluate() 用同一份 enqueue_fail 计数，但阈值翻倍、只降不升，
+// 且一次会话只动作一次，避免 960<->320 来回震荡带来的更大听感破坏。
+void guard_evaluate(uint64_t now) {
+    if (!kHighTierGuard || guard_tripped) return;
+    const uint32_t mode = __atomic_load_n(&quality_mode, __ATOMIC_RELAXED);
+    if (mode == 0) return;  // 自适应走 abr_evaluate()，这里不重复
+    const uint32_t current = __atomic_load_n(&active_bitrate, __ATOMIC_RELAXED);
+    if (current < kGuardMinKbps) return;
+    if (guard_last_eval == 0) {
+        guard_last_eval = now;
+        guard_last_fail = packets.enqueue_fail();
+        return;
+    }
+    if (now - guard_last_eval < 1000ULL * 1000) return;
+    const uint32_t fails = packets.enqueue_fail();
+    const uint32_t delta = fails >= guard_last_fail ? fails - guard_last_fail : 0;
+    guard_last_eval = now;
+    guard_last_fail = fails;
+    if (delta < kGuardDownFails) return;
+    guard_tripped = true;
+    // 目标档必须落在协商阶梯内，且不能高于声明档位的最高值。
+    uint32_t target = kFallbackBitrate;
+    for (uint32_t i = 0; i < g_ladder_size; ++i) {
+        if (g_ladder[i] <= kGuardSafeKbps) { target = g_ladder[i]; break; }
+    }
+    info("l2hc_guard_down", static_cast<int>(current), static_cast<int>(target));
+    apply_bitrate(target);
 }
 
 void cleanup() {
@@ -300,6 +348,9 @@ void init(const port::PeerParams* peer, void* codec, Read read, Enqueue write) {
     read_pcm = read;
     enqueue = write;
     packets = Packetizer(mtu, allocate, write);
+    // 华为原版空间音效：mode>=1 关闭本模块 Dolby，mode>=2 在码流开始前
+    // 重发用户抓包得到的 Hiecho 命令帧。默认 mode=0 时是空操作。
+    spatial::on_stream_start();
     port::note_l2hc_encoder_rate(sample_rate);
     // 每个会话从档位的基准速率起步；自适应沿最高档向下走，固定档原地不动。
     //
@@ -374,6 +425,9 @@ void send_frames(uint64_t /*timestamp_us*/) {
             info("l2hc_emit_error", size, 0);
             return;
         }
+        // emit() 成功后才推进时间戳：分片重发耗尽时整帧失败，
+        // RTP 时钟不前进，下一帧仍按同一时刻发送，避免出现不可逆的静音洞。
+        packets.commit();
         ++emitted;
         __atomic_store_n(&g_last_emit_us, now, __ATOMIC_RELAXED);
     }
@@ -391,6 +445,7 @@ void send_frames(uint64_t /*timestamp_us*/) {
             info("pacing", static_cast<int>(emitted), static_cast<int>(catchup_frames));
         // 自适应码率只在音频真正流动时起作用。
         abr_evaluate(now);
+        guard_evaluate(now);
     }
 }
 
@@ -414,6 +469,10 @@ void set_quality_mode(uint32_t mode) {
     abr_clean_ticks = 0;
     abr_last_down = 0;
     abr_last_eval = 0;
+    // 用户主动换档 = 给高档位一次新的机会，清掉护栏的一次性降档标记。
+    guard_tripped = false;
+    guard_last_eval = 0;
+    guard_last_fail = packets.enqueue_fail();
     if (vendor_ready()) apply_bitrate(bitrate_for_mode(safe));
 }
 
