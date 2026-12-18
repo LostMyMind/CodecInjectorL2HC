@@ -43,6 +43,7 @@ public final class L2hcFeature implements CodecFeature {
     private static final boolean kRateSwitchReconnectOn = false;
     private static final String TAG = "CodecInjector";
     private static volatile int qualityMode;
+    private static volatile int spatialMode;
     // 蓝牙进程内共享的 Prefs：码率与采样率偏好都从它恢复，也由它写回。
     private static volatile SharedPreferences prefs;
     // 原作者的 SSC/AELD feature 通过 Prefs 把各自的 per-codec 控制持久化在
@@ -53,6 +54,8 @@ public final class L2hcFeature implements CodecFeature {
     private static final String PREFS_NAME = "codecinjector_l2hc";
     private static final String PREFS_FORMER = "l2hc_port";
     private static final String PREF_QUALITY = "quality_mode";
+    // 华为原版空间音效开关：0=关（默认，走系统 Dolby），1=开（透传给耳机端渲染）。
+    private static final String PREF_SPATIAL = "spatial_mode";
     // 档位扩展到 0..4 后的一次性迁移标记。旧语义 1=640/2=320/3=192，
     // 新语义 1=960/2=640/3=320/4=192；迁移把老值 +1，保住用户原来的固定 640。
     private static final String PREF_QUALITY_MIGRATED = "quality_v2_migrated";
@@ -497,6 +500,21 @@ public final class L2hcFeature implements CodecFeature {
                 .putExtra(L2hcSettingsQualityBridge.EXTRA_LADDER,
                           L2hcNative.nativeDisplayEntries());
         context.sendBroadcast(state, null, options.toBundle());
+        // 空间音效开关的当前状态单独发一份，Settings 侧据此回显开关。
+        Intent spatial = new Intent(L2hcSettingsQualityBridge.ACTION_SPATIAL_STATE)
+                .setPackage(PortRuntime.SETTINGS)
+                .putExtra(L2hcSettingsQualityBridge.EXTRA_SPATIAL, spatialMode);
+        context.sendBroadcast(spatial, null, options.toBundle());
+    }
+
+    /** 应用空间音效模式：写到 native（即时生效+持久化）并广播回 Settings 回显。 */
+    private static void applySpatial(Context context, int mode) {
+        spatialMode = (mode == 1) ? 1 : 0;
+        L2hcNative.nativeSetSpatialMode(spatialMode);
+        SharedPreferences current = prefs;
+        if (current != null) current.edit().putInt(PREF_SPATIAL, spatialMode).apply();
+        log("stage=l2hc_spatial applied=" + spatialMode);
+        broadcastState(context);
     }
 
     /**
@@ -626,6 +644,11 @@ public final class L2hcFeature implements CodecFeature {
         }
         L2hcNative.nativeSetQualityMode(qualityMode);
         log("stage=l2hc_quality restored=" + qualityMode);
+        // 华为原版空间音效：恢复上次选择并写入 native。native 侧 install() 也
+        // 从 persist 属性读过一次，这里用 Prefs 的值覆盖，保证界面与持久一致。
+        spatialMode = restored.getInt(PREF_SPATIAL, 0) == 1 ? 1 : 0;
+        L2hcNative.nativeSetSpatialMode(spatialMode);
+        log("stage=l2hc_spatial restored=" + spatialMode);
         // 采样率偏好（Hz）。系统下拉的每连接请求在 native 层优先，本值只在框架
         // 没有显式请求速率时生效。0=未设置 → trySelect 首次连接按耳机声明最高档
         // 初始化；非 0=用户设定，跨重连一直沿用。
@@ -714,13 +737,25 @@ public final class L2hcFeature implements CodecFeature {
         IntentFilter filter = new IntentFilter();
         filter.addAction(L2hcSettingsQualityBridge.ACTION_SET);
         filter.addAction(L2hcSettingsQualityBridge.ACTION_QUERY);
+        filter.addAction(L2hcSettingsQualityBridge.ACTION_SPATIAL_SET);
+        filter.addAction(L2hcSettingsQualityBridge.ACTION_SPATIAL_QUERY);
         host.context.registerReceiver(new BroadcastReceiver() {
             @Override public void onReceive(Context ctx, Intent intent) {
                 if (!PortRuntime.SETTINGS.equals(getSentFromPackage())) {
                     log("stage=l2hc_quality rejected_sender=" + getSentFromPackage());
                     return;
                 }
-                int mode = L2hcSettingsQualityBridge.ACTION_SET.equals(intent.getAction())
+                String action = intent.getAction();
+                if (L2hcSettingsQualityBridge.ACTION_SPATIAL_SET.equals(action)) {
+                    applySpatial(ctx, intent.getIntExtra(
+                            L2hcSettingsQualityBridge.EXTRA_SPATIAL, 0));
+                    return;
+                }
+                if (L2hcSettingsQualityBridge.ACTION_SPATIAL_QUERY.equals(action)) {
+                    broadcastState(ctx);  // 回发当前空间状态供 Settings 回显
+                    return;
+                }
+                int mode = L2hcSettingsQualityBridge.ACTION_SET.equals(action)
                         ? intent.getIntExtra(L2hcSettingsQualityBridge.EXTRA_MODE, 0) : qualityMode;
                 setQualityMode(ctx, mode, prefs);
             }

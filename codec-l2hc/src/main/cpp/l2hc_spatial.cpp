@@ -3,6 +3,7 @@
 
 #include <sys/system_properties.h>
 
+#include <stdio.h>
 #include <string.h>
 
 #include "l2c_echo_hook.h"
@@ -82,6 +83,27 @@ void on_stream_start() {
 }
 
 int mode() { return g_mode; }
+
+int set_mode(int mode) {
+    if (mode < 0 || mode > 2) mode = 0;
+    g_mode = mode;
+    // 持久化，供下次蓝牙进程启动 install() 恢复。写属性失败不影响本次生效。
+    char value[8] = {0};
+    snprintf(value, sizeof(value), "%d", mode);
+    __system_property_set(kPropMode, value);
+    if (mode >= 2) {
+        char hex[PROP_VALUE_MAX] = {0};
+        g_frame_len = 0;
+        if (__system_property_get(kPropFrame, hex) > 0 &&
+            parse_frame(hex, g_frame, &g_frame_len)) {
+            // parsed
+        } else {
+            port::info("l2hc_spatial_bad_frame", 0, 0);
+        }
+    }
+    port::info("l2hc_spatial_set_mode", mode, static_cast<int>(g_frame_len));
+    return g_mode;
+}
 
 }  // namespace spatial
 }  // namespace l2hc

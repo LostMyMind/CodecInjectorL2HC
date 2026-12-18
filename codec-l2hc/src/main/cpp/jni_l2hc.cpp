@@ -4,6 +4,7 @@
 #include "l2c_echo_hook.h"
 #include "l2hc_codec_state.h"
 #include "l2hc_interface.h"
+#include "l2hc_spatial.h"
 #include "port_api.h"
 
 extern "C" __attribute__((visibility("default"), used)) JNIEXPORT void JNICALL
@@ -11,6 +12,13 @@ Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeSetQualityMode(JNIE
                                                                             jint mode) {
     l2hc::set_quality_mode(static_cast<uint32_t>(mode));
     port::info("l2hc_quality_mode", mode, 0);
+}
+
+// 华为原版空间音效开关：0=不介入 1=透传（禁本模块 Dolby）2=透传+起流重发命令帧。
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT void JNICALL
+Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeSetSpatialMode(JNIEnv*, jclass,
+                                                                            jint mode) {
+    l2hc::spatial::set_mode(static_cast<int>(mode));
 }
 
 extern "C" __attribute__((visibility("default"), used)) JNIEXPORT void JNICALL

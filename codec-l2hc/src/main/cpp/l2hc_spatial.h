@@ -24,5 +24,9 @@ void on_stream_start();
 // 当前模式（0/1/2），供诊断。
 int mode();
 
+// 运行时切换模式（界面开关调用）：先更新内存立即生效，再写回 persist 属性
+// 供下次启动恢复。mode>=2 时顺带重读命令帧属性。返回实际生效的模式。
+int set_mode(int mode);
+
 }  // namespace spatial
 }  // namespace l2hc

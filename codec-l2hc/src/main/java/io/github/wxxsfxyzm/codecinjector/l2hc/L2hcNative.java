@@ -17,6 +17,14 @@ final class L2hcNative {
     static native void nativeSetEchoEnabled(boolean enabled);
 
     /**
+     * 华为原版空间音效：0=不介入（默认，走系统原有 Dolby），
+     * 1=透传（关闭本模块 Dolby，码流原样交给耳机端渲染），
+     * 2=透传 + 每次起流重发 persist...spatial.frame 配置的 Hiecho 命令帧。
+     * 界面开关只用 0/1；2 需手动 setprop frame，供抓包后进阶使用。
+     */
+    static native void nativeSetSpatialMode(int mode);
+
+    /**
      * 采样率偏好（Hz）：框架无显式请求速率时使用。0=未设置（首次连接按耳机声明
      * 最高档初始化）；44100/48000/88200/96000=用户设定，跨重连一直沿用。
      * 框架每连接的请求（开发者选项「蓝牙音频采样率」）写进 codec 对象，且始终

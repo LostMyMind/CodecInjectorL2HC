@@ -16,9 +16,11 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 
 /**
- * 开发者选项里的「L2HC 播放质量」，与其它 codec 的质量项并列。选择通过广播
- * 传到蓝牙进程，只改编码器码率；绝不重协商 codec。与其它 codec 的设置一样，
- * 每次连接都恢复为自适应。
+ * 开发者选项里的两个 L2HC 项：
+ *   1. 「播放质量」——码率档位，直接显示 kbps 数值（320/640/960 一目了然），
+ *      选择经广播传到蓝牙进程，只改编码器码率，绝不重协商 codec。
+ *   2. 「华为原版空间音效」——开关，透传给耳机端渲染；只改模块 Dolby 处理，
+ *      不碰码流、不重协商 codec。
  */
 final class L2hcSettingsQualityBridge {
     static final String ACTION_SET = "io.github.wxxsfxyzm.codecinjector.action.L2HC_QUALITY_SET";
@@ -27,6 +29,15 @@ final class L2hcSettingsQualityBridge {
     static final String EXTRA_MODE = "mode";
     // 蓝牙进程发来的显示档位表：扁平 [role, kbps, role, kbps, ...]。
     static final String EXTRA_LADDER = "ladder";
+    // 华为原版空间音效开关：0=关（系统默认 Dolby），1=开（透传给耳机端渲染）。
+    static final String ACTION_SPATIAL_SET =
+            "io.github.wxxsfxyzm.codecinjector.action.L2HC_SPATIAL_SET";
+    static final String ACTION_SPATIAL_QUERY =
+            "io.github.wxxsfxyzm.codecinjector.action.L2HC_SPATIAL_QUERY";
+    static final String ACTION_SPATIAL_STATE =
+            "io.github.wxxsfxyzm.codecinjector.action.L2HC_SPATIAL_STATE";
+    static final String EXTRA_SPATIAL = "spatial";
+
     // role 与 native 的 DisplayRole 对齐。
     private static final int ROLE_ADAPTIVE = 0;
     private static final int ROLE_CONNECTION = 1;
@@ -35,6 +46,7 @@ final class L2hcSettingsQualityBridge {
     private static final int ROLE_OVERCLOCK = 4;
     private static final String TAG = "CodecInjectorSettings";
     private static final String KEY = "bluetooth_a2dp_l2hc_bitrate_mode";
+    private static final String SPATIAL_KEY = "bluetooth_a2dp_l2hc_spatial";
     private static final String SSC_KEY = "bluetooth_a2dp_ssc_bitrate_mode";
     private static final String LDAC_KEY = "bluetooth_select_a2dp_ldac_playback_quality";
     private static final String CATEGORY_KEY = "debug_networking_category";
@@ -47,7 +59,9 @@ final class L2hcSettingsQualityBridge {
     private static final long L2HC_CODEC_ID = 0x0000004c37027dffL;
 
     private static Object preference;
+    private static Object spatialPreference;
     private static int mode;
+    private static int spatialMode;  // 0=关 1=开
     private static boolean l2hc;
     private static boolean receiverRegistered;
     // 从蓝牙进程收到的显示档位表：[role, kbps] 对；为空时只显示兜底文案。
@@ -99,46 +113,57 @@ final class L2hcSettingsQualityBridge {
 
     private static void ensure(Object screen, ClassLoader loader) throws ReflectiveOperationException {
         Method find = screen.getClass().getMethod("findPreference", CharSequence.class);
-        Object existing = find.invoke(screen, KEY);
         Context context = (Context) screen.getClass().getMethod("getContext").invoke(screen);
         registerReceiver(context);
 
-        // 原作者的 SSC 桥用 setOrder(i*2) 重排整个 category，并把自身放在
-        // ldacIndex*2+1。照搬到这里会让两个桥争用同一个 order 空间：
-        // 后执行的会覆盖对方的 order，把 L2HC 顶到顶部。改为以 SSC 项
-        // 已算好的 order 为锚点，紧跟其后。我们从不改动任何兄弟项的 order。
-        // SSC 先插入（见 schedule 的延时）。
+        // 以 SSC 项已算好的 order 为锚点，紧跟其后；从不改动兄弟项的 order。
         Object ssc = find.invoke(screen, SSC_KEY);
         Object ldac = find.invoke(screen, LDAC_KEY);
         Object group = find.invoke(screen, CATEGORY_KEY);
         if (ldac == null || group == null) throw new IllegalStateException("anchor_missing");
-        // Prefer SSC's order as the anchor; fall back to LDAC if SSC is not attached yet.
         Object anchor = ssc != null ? ssc : ldac;
         int order = ((Number) anchor.getClass().getMethod("getOrder").invoke(anchor)).intValue() + 1;
-
-        if (existing != null) {
-            // 旧版本可能把我们留在顶部并留下过期 order。每次页面重建都
-            // 重新锚定，让 OTA 升级后的位置自愈。
-            existing.getClass().getMethod("setOrder", int.class).invoke(existing, order);
-            bind(existing, loader);
-            return;
-        }
-        Class<?> dropdown = Class.forName(DROPDOWN, false, loader);
-        Object created = dropdown.getConstructor(Context.class).newInstance(context);
-        Class<?> c = created.getClass();
-        c.getMethod("setKey", String.class).invoke(created, KEY);
-        c.getMethod("setTitle", CharSequence.class).invoke(created, "蓝牙音频 L2HC 编解码器：播放质量");
-        c.getMethod("setPersistent", boolean.class).invoke(created, false);
-        c.getMethod("setEntryValues", CharSequence[].class)
-                .invoke(created, (Object) new CharSequence[] {"0", "1", "2", "3", "4"});
         Class<?> preferenceClass = Class.forName("androidx.preference.Preference", false, loader);
-        group.getClass().getMethod("addPreference", preferenceClass).invoke(group, created);
-        c.getMethod("setOrder", int.class).invoke(created, order);
-        bind(created, loader);
-        Log.w(TAG, "stage=l2hc_settings_quality event=inserted order=" + order);
+        Class<?> dropdown = Class.forName(DROPDOWN, false, loader);
+
+        // 1) 播放质量下拉。
+        Object quality = find.invoke(screen, KEY);
+        if (quality == null) {
+            quality = dropdown.getConstructor(Context.class).newInstance(context);
+            Class<?> c = quality.getClass();
+            c.getMethod("setKey", String.class).invoke(quality, KEY);
+            c.getMethod("setTitle", CharSequence.class)
+                    .invoke(quality, "蓝牙音频 L2HC 编解码器：播放质量");
+            c.getMethod("setPersistent", boolean.class).invoke(quality, false);
+            c.getMethod("setEntryValues", CharSequence[].class)
+                    .invoke(quality, (Object) new CharSequence[] {"0", "1", "2", "3", "4"});
+            group.getClass().getMethod("addPreference", preferenceClass).invoke(group, quality);
+            Log.w(TAG, "stage=l2hc_settings_quality event=inserted");
+        }
+        quality.getClass().getMethod("setOrder", int.class).invoke(quality, order);
+        bindQuality(quality, loader);
+
+        // 2) 华为原版空间音效开关，紧跟播放质量项之后。
+        Object spatial = find.invoke(screen, SPATIAL_KEY);
+        if (spatial == null) {
+            spatial = dropdown.getConstructor(Context.class).newInstance(context);
+            Class<?> c = spatial.getClass();
+            c.getMethod("setKey", String.class).invoke(spatial, SPATIAL_KEY);
+            c.getMethod("setTitle", CharSequence.class).invoke(spatial, "华为原版空间音效");
+            c.getMethod("setEntryValues", CharSequence[].class)
+                    .invoke(spatial, (Object) new CharSequence[] {"0", "1"});
+            group.getClass().getMethod("addPreference", preferenceClass).invoke(group, spatial);
+            Log.w(TAG, "stage=l2hc_settings_spatial event=inserted");
+        }
+        spatial.getClass().getMethod("setOrder", int.class).invoke(spatial, order + 1);
+        bindSpatial(spatial, loader);
+
+        // 让刚插入的项立即拿到蓝牙进程的当前状态。
+        send(quality, new Intent(ACTION_QUERY));
+        send(spatial, new Intent(ACTION_SPATIAL_QUERY));
     }
 
-    private static void bind(Object target, ClassLoader loader) throws ReflectiveOperationException {
+    private static void bindQuality(Object target, ClassLoader loader) throws ReflectiveOperationException {
         Class<?> listenerClass = Class.forName(
                 "androidx.preference.Preference$OnPreferenceChangeListener", false, loader);
         Object listener = Proxy.newProxyInstance(loader, new Class<?>[] {listenerClass},
@@ -165,21 +190,58 @@ final class L2hcSettingsQualityBridge {
                 .invoke(target, listener);
         preference = target;
         refresh();
-        send(target, new Intent(ACTION_QUERY));
+    }
+
+    private static void bindSpatial(Object target, ClassLoader loader) throws ReflectiveOperationException {
+        Class<?> listenerClass = Class.forName(
+                "androidx.preference.Preference$OnPreferenceChangeListener", false, loader);
+        Object listener = Proxy.newProxyInstance(loader, new Class<?>[] {listenerClass},
+                (proxy, method, args) -> {
+                    switch (method.getName()) {
+                        case "onPreferenceChange":
+                            if (!l2hc) return false;
+                            int selected = Integer.parseInt(String.valueOf(args[1]));
+                            send(target, new Intent(ACTION_SPATIAL_SET)
+                                    .putExtra(EXTRA_SPATIAL, selected));
+                            spatialMode = selected;
+                            refreshSpatial();
+                            return true;
+                        case "hashCode":
+                            return System.identityHashCode(proxy);
+                        case "equals":
+                            return proxy == args[0];
+                        case "toString":
+                            return "L2hcSpatialListener";
+                        default:
+                            return null;
+                    }
+                });
+        target.getClass().getMethod("setOnPreferenceChangeListener", listenerClass)
+                .invoke(target, listener);
+        spatialPreference = target;
+        refreshSpatial();
     }
 
     private static void registerReceiver(Context context) {
         if (receiverRegistered) return;
         receiverRegistered = true;
+        IntentFilter filter = new IntentFilter(ACTION_STATE);
+        filter.addAction(ACTION_SPATIAL_STATE);
         context.getApplicationContext().registerReceiver(new BroadcastReceiver() {
             @Override public void onReceive(Context ctx, Intent intent) {
                 if (!"com.android.bluetooth".equals(getSentFromPackage())) return;
-                mode = intent.getIntExtra(EXTRA_MODE, 0);
-                int[] received = intent.getIntArrayExtra(EXTRA_LADDER);
-                if (received != null) displayPairs = received;
-                refresh();
+                if (intent.hasExtra(EXTRA_SPATIAL)) {
+                    spatialMode = intent.getIntExtra(EXTRA_SPATIAL, 0);
+                    refreshSpatial();
+                }
+                if (intent.hasExtra(EXTRA_MODE)) {
+                    mode = intent.getIntExtra(EXTRA_MODE, 0);
+                    int[] received = intent.getIntArrayExtra(EXTRA_LADDER);
+                    if (received != null) displayPairs = received;
+                    refresh();
+                }
             }
-        }, new IntentFilter(ACTION_STATE), null, new Handler(Looper.getMainLooper()),
+        }, filter, null, new Handler(Looper.getMainLooper()),
                 Context.RECEIVER_EXPORTED);
     }
 
@@ -190,32 +252,29 @@ final class L2hcSettingsQualityBridge {
         context.sendBroadcast(intent.setPackage("com.android.bluetooth"), null, options.toBundle());
     }
 
+    /** 档位标签直接用 kbps 数值，让用户清楚看到 320/640/960 三档。 */
     private static String roleLabel(int role, int kbps) {
+        if (role == ROLE_ADAPTIVE) {
+            return "自适应（最高 " + (kbps > 0 ? kbps + " kbps" : "可用码率") + "）";
+        }
         String name;
         switch (role) {
             case ROLE_CONNECTION: name = "偏重连接质量"; break;
             case ROLE_BALANCED: name = "兼顾音频和连接质量"; break;
             case ROLE_QUALITY: name = "偏重音频质量"; break;
             case ROLE_OVERCLOCK: name = "超频档位"; break;
-            case ROLE_ADAPTIVE:
-            default:
-                return "尽可能提供更佳音质（自适应" +
-                        (kbps > 0 ? " " + kbps + " kbps" : "比特率") + "）";
+            default: name = "音质档位"; break;
         }
-        return name + "（" + kbps + " kbps）";
+        return "固定 " + kbps + " kbps（" + name + "）";
     }
 
     private static CharSequence[] entries() {
         // 显示表来自蓝牙进程：[role, kbps] 对，已按码率升序去重。
-        // 渲染规则：
-        //   耳机声明的最低档=偏重连接质量、最高档=偏重音频质量、中间=兼顾；
-        //   声明档只有一档时按连接质量、两档时无「兼顾」；
-        //   320/640/960 中耳机未声明的补成「超频档位」——用户选它就真跑该值
-        //   （main 已验证 640/960 能打通，960 不稳，风险由用户承担）。
+        // 第一项恒为自适应，其后是耳机声明档 + 320/640/960 中未声明的超频档。
         // 还没起流（表为空）时只显示一个自适应兜底，避免空下拉。
         int pairs = displayPairs.length / 2;
         if (pairs == 0) {
-            return new CharSequence[]{"尽可能提供更佳音质（自适应比特率）"};
+            return new CharSequence[]{"自适应（连接后显示可用码率档位）"};
         }
         CharSequence[] out = new CharSequence[pairs];
         for (int i = 0; i < pairs; ++i) {
@@ -230,8 +289,7 @@ final class L2hcSettingsQualityBridge {
         try {
             Class<?> c = target.getClass();
             CharSequence[] entries = entries();
-            // 档位数随耳机变化，entryValues 必须同步生成 0..N-1；
-            // 固定 5 个会让选中值与实际档位错配。
+            // 档位数随耳机变化，entryValues 必须同步生成 0..N-1。
             CharSequence[] values = new CharSequence[entries.length];
             for (int i = 0; i < entries.length; ++i) values[i] = Integer.toString(i);
             c.getMethod("setEntryValues", CharSequence[].class).invoke(target, (Object) values);
@@ -243,6 +301,26 @@ final class L2hcSettingsQualityBridge {
                     .invoke(target, l2hc ? entries[safeMode] : "仅在使用 L2HC 时可用");
         } catch (ReflectiveOperationException error) {
             Log.e(TAG, "stage=l2hc_settings_quality event=refresh_failed error=" + error);
+        }
+    }
+
+    private static void refreshSpatial() {
+        Object target = spatialPreference;
+        if (target == null) return;
+        try {
+            Class<?> c = target.getClass();
+            CharSequence[] entries = new CharSequence[] {
+                    "关闭（使用系统默认音效）", "开启（耳机端原版空间音效）"};
+            CharSequence[] values = new CharSequence[] {"0", "1"};
+            c.getMethod("setEntries", CharSequence[].class).invoke(target, (Object) entries);
+            c.getMethod("setEntryValues", CharSequence[].class).invoke(target, (Object) values);
+            c.getMethod("setEnabled", boolean.class).invoke(target, l2hc);
+            int safe = spatialMode == 1 ? 1 : 0;
+            c.getMethod("setValue", String.class).invoke(target, Integer.toString(safe));
+            c.getMethod("setSummary", CharSequence.class)
+                    .invoke(target, l2hc ? entries[safe] : "仅在使用 L2HC 时可用");
+        } catch (ReflectiveOperationException error) {
+            Log.e(TAG, "stage=l2hc_settings_spatial event=refresh_failed error=" + error);
         }
     }
 }
