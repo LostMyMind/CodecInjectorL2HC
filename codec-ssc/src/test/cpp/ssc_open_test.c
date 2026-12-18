@@ -6,6 +6,11 @@
 
 #include "ssc_open.h"
 
+/* glibc only exposes M_PI outside strict -std=c11; CI builds with -std=c11. */
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
 static double round_trip(int rate, int bitrate, int expected_size) {
     int32_t err = 1;
     void *enc = ssc_open_create(rate, 2, 24, &err);
