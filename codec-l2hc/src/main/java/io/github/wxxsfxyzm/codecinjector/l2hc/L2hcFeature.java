@@ -533,6 +533,15 @@ public final class L2hcFeature implements CodecFeature {
         } catch (Throwable ignored) {
             lastFrameMs = Integer.MAX_VALUE;  // native 不可用时按「从未出帧」处理
         }
+        // 最近一帧的封包形状：让界面确认高码率帧是完整交给栈，还是被自己切片。
+        int frameBytes = 0;
+        int packetCount = 0;
+        try {
+            frameBytes = L2hcNative.nativeLastFrameBytes();
+            packetCount = L2hcNative.nativeLastPacketCount();
+        } catch (Throwable ignored) {
+            // 老版 native 库没有这两个符号时按「未知」处理，不影响主状态回发。
+        }
         // 显式发给两个包（Settings 开发者选项 + 独立 App），不用隐式广播，
         // 免得被后台广播限制或同名 action 的第三方 receiver 误收。
         for (String target : new String[] {PortRuntime.SETTINGS, APP_PACKAGE}) {
@@ -542,7 +551,9 @@ public final class L2hcFeature implements CodecFeature {
                     .putExtra(L2hcSettingsQualityBridge.EXTRA_LADDER, ladder)
                     .putExtra(L2hcSettingsQualityBridge.EXTRA_ACTUAL_KBPS, actualKbps)
                     .putExtra(L2hcSettingsQualityBridge.EXTRA_READBACK_KBPS, readbackKbps)
-                    .putExtra(L2hcSettingsQualityBridge.EXTRA_LAST_FRAME_MS, lastFrameMs);
+                    .putExtra(L2hcSettingsQualityBridge.EXTRA_LAST_FRAME_MS, lastFrameMs)
+                    .putExtra(L2hcSettingsQualityBridge.EXTRA_FRAME_BYTES, frameBytes)
+                    .putExtra(L2hcSettingsQualityBridge.EXTRA_PACKET_COUNT, packetCount);
             context.sendBroadcast(state, null, options.toBundle());
             Intent spatial = new Intent(L2hcSettingsQualityBridge.ACTION_SPATIAL_STATE)
                     .setPackage(target)
@@ -774,6 +785,15 @@ public final class L2hcFeature implements CodecFeature {
             if (current == null || !CODEC.matches(current)) return;
             // 协商完成后把真实阶梯同步给 Settings，让开发者选项显示真实 kbps。
             broadcastState(host.context);
+            // 音频流重协商会把耳机端的空间音效模式重置（华为耳机的已知行为）：
+            // 通知独立 App 把当前选择的空间模式 SPP 命令再发一次，否则
+            // 「码率切换后头部追踪失效」。App 侧做时间窗去重，不会重复刷命令。
+            BroadcastOptions reassertOptions = BroadcastOptions.makeBasic();
+            reassertOptions.setShareIdentityEnabled(true);
+            host.context.sendBroadcast(
+                    new Intent(L2hcSettingsQualityBridge.ACTION_SPATIAL_REASSERT)
+                            .setPackage(APP_PACKAGE),
+                    null, reassertOptions.toBundle());
             if (rateTask[0] != null) host.handler.removeCallbacks(rateTask[0]);
             host.handler.postDelayed(rateTask[0], 1000);
         });

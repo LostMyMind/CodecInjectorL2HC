@@ -1,5 +1,5 @@
 // 作者：WorkBuddy
-// L2HC 封包层的主机测试：分片重试、时间戳提交语义、高码率帧容量。
+// L2HC 封包层的主机测试：一帧一包、时间戳提交语义、高码率帧容量。
 // 不依赖 Android / 蓝牙栈，分配与 enqueue 都用桩函数模拟。
 
 #include "l2hc_packet.h"
@@ -48,32 +48,37 @@ int main() {
     uint8_t frame[1200];
     for (size_t i = 0; i < sizeof(frame); ++i) frame[i] = static_cast<uint8_t>(i);
 
-    // 1) 健康链路：MTU 672 时 1200 B 被切成 2 片，首片头 0x01。
+    // 1) 健康链路：一帧一包，MTU 672 时 1200 B 也只 enqueue 一个 BT_HDR，
+    //    由栈按 stream_mtu 做 RTP 兼容分片（PR-FULL 真机已证实栈会 re-fragment）。
+    //    effective_frame_size() 用的 capacity() 仍是 mtu-13，不能随封包策略变化。
     Sink sink1;
     g_sink = &sink1;
     Packetizer p1(672, fake_alloc, fake_enqueue);
     assert(p1.capacity() > 0 && p1.capacity() < 1200);
+    assert(p1.frame_capacity() >= 1200);
     assert(p1.emit(frame, sizeof(frame), 5760, 960));
-    assert(sink1.enqueue_calls == 2);
+    assert(sink1.enqueue_calls == 1);
     assert(sink1.sent_bytes == 1200);
     assert(sink1.first_header == 0x01);
-    assert(p1.enqueue_ok() == 2 && p1.enqueue_fail() == 0);
+    assert(p1.enqueue_ok() == 1 && p1.enqueue_fail() == 0);
+    assert(p1.last_packet_count() == 1 && p1.last_frame_bytes() == 1200);
     // emit() 不推进时间戳，必须显式 commit()。
     assert(sink1.last_timestamp == 0);
     p1.commit();
     assert(p1.emit(frame, 4, 5760, 960));
     assert(sink1.last_timestamp == 960);
 
-    // 2) 不重发语义（kMaxFragmentAttempts=1）：首片失败即整帧失败，
+    // 2) 不重发语义（kMaxFragmentAttempts=1）：首包 enqueue 失败即整帧失败，
     //    且只计一次 enqueue_fail，不会把一次拥塞放大成多次降档触发。
-    //    首片失败后不再尝试续片，时间戳不推进。
+    //    本次不推进时间戳，下一帧仍按同一时刻发送，避免不可逆静音洞。
     Sink sink2;
     sink2.fail_first_n = 1;
     g_sink = &sink2;
     Packetizer p2(672, fake_alloc, fake_enqueue);
     assert(!p2.emit(frame, sizeof(frame), 5760, 960));
-    assert(sink2.enqueue_calls == 1);  // 只发首片，失败即止
+    assert(sink2.enqueue_calls == 1);
     assert(p2.enqueue_fail() == 1 && p2.enqueue_ok() == 0);
+    assert(p2.last_packet_count() == 0);
     p2.commit();  // 空操作
     assert(sink2.last_timestamp == 0);
 
@@ -87,6 +92,16 @@ int main() {
     assert(p3.enqueue_fail() == 1 && p3.enqueue_ok() == 0);
     p3.commit();  // 空操作
     assert(sink3.last_timestamp == 0);
+
+    // 4) 超过一包缓冲上限的帧必须整帧拒绝，且绝不能推进 RTP 时钟。
+    Sink sink4;
+    g_sink = &sink4;
+    Packetizer p4(672, fake_alloc, fake_enqueue);
+    assert(p4.frame_capacity() < 4096);
+    uint8_t huge[kMaxFrameBytes + 16];
+    memset(huge, 0x5a, sizeof(huge));
+    assert(!p4.emit(huge, sizeof(huge), 5760, 960));
+    assert(sink4.enqueue_calls == 0);
 
     g_sink = nullptr;
     return 0;

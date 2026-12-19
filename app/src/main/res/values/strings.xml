@@ -10,6 +10,7 @@
     <string name="label_actual">Actual encoder bitrate</string>
     <string name="label_readback">Codec internal bitrate</string>
     <string name="streaming_unknown">Streaming state unavailable</string>
+    <string name="frame_shape_unknown">Frame shape: waiting for stream</string>
     <string name="label_ladder">Earbud declared tiers</string>
     <string name="value_waiting">—</string>
     <string name="status_initial">Waiting for the Bluetooth process…</string>

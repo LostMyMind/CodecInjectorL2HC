@@ -141,6 +141,15 @@
                 android:textColor="#FFFFB74D"
                 android:textSize="12sp" />
 
+            <TextView
+                android:id="@+id/frame_shape"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="@string/frame_shape_unknown"
+                android:textColor="#FF8B96A8"
+                android:textSize="12sp" />
+
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"

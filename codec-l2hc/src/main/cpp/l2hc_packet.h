@@ -29,7 +29,7 @@ constexpr size_t kPayloadHeaderSize = 1;
 // kBufferBytes(0x1010) - BT_HDR - kMediaOffset 约 4050 B，2048 仍安全。
 constexpr size_t kMaxFrameBytes = 2048;
 // 单个 ACL 分片 enqueue 失败时最多重发的次数（1 = 不重发，回到基线行为）。
-// enqueue 回调拿走包所有权（成功失败都一样），所以每次重发都重新分配一块。
+// 只在「自己分片」回退路径里生效；一帧一包模式下没有分片可重发。
 //
 // 2026-12-19 真机回退：3 次重发在高码率（640/960，一帧切成 2 片）下把 ACL 拥塞
 // 放大 3 倍，重发包与正常包争抢同一条链路，制造出的断续比它要掩盖的丢帧更严重；
@@ -38,34 +38,66 @@ constexpr size_t kMaxFrameBytes = 2048;
 constexpr int kMaxFragmentAttempts = 1;  // 不重发：每片只尝试一次
 constexpr size_t kPayloadMax = kBufferBytes - sizeof(BtHdr) - kMediaOffset;
 
+// 一帧只 enqueue 一个 BT_HDR，交给栈做 RTP 兼容分片。true = 新行为，false = 旧的自分片。
+//
+// 依据（AOSP bta_av_aact.cc::bta_av_data_path）：
+//   "Fragment the payload if larger than the MTU. NOTE: The fragmentation is
+//    RTP-compatible." —— 栈已经会把超过 stream_mtu 的媒体包拆成多个 L2CAP 包，
+//    共享同一个 timestamp，只给最后一个分片置 RTP marker bit。
+// 本项目 PR-FULL.md 的真机实验也记录："the stack re-fragments at AVDT using
+//  its own peer MTU (~883)"。
+//
+// 旧实现的问题：packetizer 自己把一个 1200 B 的编码帧切成 2 个独立 BT_HDR，
+// 各自 enqueue → 栈把它们当作 2 个独立媒体包，各加一个 RTP 头、RTP 序列号
+// 各递增一次。对方按"两个独立帧"解析，续片头 0x00 又声明 0 帧，
+// 结果是 640 断续、960 完全不生效（320 帧 400 B 小于单包容量，恰好不受影响）。
+// 交给栈分片后，帧边界由 marker bit 正确表达，高码率才与原版一致。
+constexpr bool kSinglePacketPerFrame = true;
+
 // 在栈缓冲里构造包并逐个交给 enqueue 回调，无论结果如何包归回调所有。
 // 无论结果如何，包都归回调所有。
 class Packetizer {
 public:
     Packetizer() = default;
     Packetizer(uint16_t mtu, Allocate allocate, Enqueue enqueue);
-    size_t capacity() const { return capacity_; }
+    // effective_frame_size() 用这个值：必须始终是协商 MTU 减去 RTP/头预留，
+    // 不能因为改成一帧一包就变大，否则会惊动栈重新协商 MTU。
+    size_t capacity() const { return mtu_capacity_; }
+    // 一个 BT_HDR 里能容纳的最大压缩帧长度（一帧一包模式的上限）。
+    size_t frame_capacity() const { return frame_capacity_; }
     uint32_t enqueue_ok() const { return enqueue_ok_; }
     uint32_t enqueue_fail() const { return enqueue_fail_; }
+    // 最近一帧诊断：压缩帧长度与本帧实际交给栈的包数（1 = 单包）。
+    size_t last_frame_bytes() const { return last_frame_bytes_; }
+    uint32_t last_packet_count() const { return last_packet_count_; }
 
-    // 把一个编码帧切成 MTU 大小的片；每片在数据块前带 1 字节头。
+    // 把一个编码帧交给栈；一帧一包模式下不切片，旧模式下切成 MTU 大小的片。
     // 帧为空、分配失败或所有分片都发送失败时返回 false。
     // 成功时**不**推进时间戳；调用方必须在整帧成功后调用 commit()。
     // 这样 enqueue 失败的一帧不会把 RTP 时钟推到未送达的音频上。
     bool emit(const uint8_t* frame, size_t size, uint32_t pcm_bytes, uint32_t frame_samples);
     // 仅在 emit() 成功后调用：按该帧的采样数推进时间戳。
     void commit() { timestamp_ += pending_samples_; pending_samples_ = 0; }
-    void reset() { timestamp_ = 0; sequence_ = 0; pending_samples_ = 0; }
+    void reset() {
+        timestamp_ = 0;
+        sequence_ = 0;
+        pending_samples_ = 0;
+        last_frame_bytes_ = 0;
+        last_packet_count_ = 0;
+    }
 
 private:
     Allocate allocate_ = nullptr;
     Enqueue enqueue_ = nullptr;
-    size_t capacity_ = 0;
+    size_t mtu_capacity_ = 0;
+    size_t frame_capacity_ = 0;
     uint32_t timestamp_ = 0;
     uint16_t sequence_ = 0;
     uint32_t pending_samples_ = 0;  // emit() 成功但尚未 commit() 的帧采样数
     uint32_t enqueue_ok_ = 0;
     uint32_t enqueue_fail_ = 0;
+    size_t last_frame_bytes_ = 0;
+    uint32_t last_packet_count_ = 0;
 };
 
 }  // namespace l2hc

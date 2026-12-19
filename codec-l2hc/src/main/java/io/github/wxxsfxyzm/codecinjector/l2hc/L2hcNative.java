@@ -65,4 +65,13 @@ final class L2hcNative {
      * 采样率切换后用它判断 reconfig 是否让音频恢复：帧持续输出则不必物理重连。
      */
     static native int nativeMsSinceLastFrame();
+
+    /** 最近一帧的压缩长度（字节）。640 档约 800 B、960 档约 1200 B。 */
+    static native int nativeLastFrameBytes();
+
+    /**
+     * 最近一帧交给栈的媒体包数。1 = 一帧一包（由栈做 RTP 兼容分片，正确）；
+     * 大于 1 = 封包被自己切片，帧边界语义已坏，高码率会断续/无声。
+     */
+    static native int nativeLastPacketCount();
 }

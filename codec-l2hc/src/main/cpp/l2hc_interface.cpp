@@ -173,7 +173,12 @@ uint32_t block_bytes;
 uint64_t previous_tick;
 uint64_t pacing_clock;      // 单调发送时钟，不受栈 tick 抖动影响
 uint32_t catchup_frames;    // 诊断：在补帧 tick 里发出的帧数
-bool faulted;
+// 连续因瞬时错误跳过的帧数。旧代码把一次 enqueue 失败/编码失败直接置
+// faulted=true，之后 send_frames() 每次都提前 return，整条流永久静音直到
+// 下次 init/cleanup。高码率下 ACL 瞬时拥塞很常见，这会把「一次丢帧」放大成
+// 「再也不出声」。现在只跳过当前帧、保持流活跃，成功出一帧即清零。
+uint32_t skipped_frames;
+bool faulted;               // 仅用于真正的接口契约破坏（read_pcm 返回超额）
 uint32_t quality_mode = 0;  // 原子：由控制线程写
 // 自适应码率状态（仅档位 0）。active_bitrate 是编码器实际运行的速率，
 // 也是 current_bitrate_bps() 上报的值。
@@ -203,6 +208,7 @@ void reset() {
     previous_tick = 0;
     pacing_clock = 0;
     catchup_frames = 0;
+    skipped_frames = 0;
     faulted = false;
     abr_last_eval = 0;
     abr_last_fail = 0;
@@ -418,18 +424,23 @@ void send_frames(uint64_t /*timestamp_us*/) {
         const int size = vendor_encode(pcm, block_bytes, out, sizeof(out));
         pcm_fill = 0;
         if (size <= 0) {
-            faulted = true;
-            info("l2hc_encode_error", size, 0);
-            return;
+            // 偶发编码失败：只跳过这一帧，绝不让整条流永久静音。
+            ++skipped_frames;
+            if ((skipped_frames & 0x3f) == 1)
+                info("l2hc_encode_error", size, static_cast<int>(skipped_frames));
+            continue;
         }
         if (!packets.emit(out, static_cast<size_t>(size), block_bytes, frame_samples)) {
-            faulted = true;
-            info("l2hc_emit_error", size, 0);
-            return;
+            // enqueue 失败 = ACL 瞬时拥塞。不调用 commit()（RTP 时钟不推进，
+            // 下一帧仍按同一时刻发送，避免不可逆静音洞），但保持流活跃。
+            ++skipped_frames;
+            if ((skipped_frames & 0x3f) == 1)
+                info("l2hc_emit_error", size, static_cast<int>(skipped_frames));
+            continue;
         }
-        // emit() 成功后才推进时间戳：分片重发耗尽时整帧失败，
-        // RTP 时钟不前进，下一帧仍按同一时刻发送，避免出现不可逆的静音洞。
+        // emit() 成功后才推进时间戳：整帧失败时 RTP 时钟不前进。
         packets.commit();
+        skipped_frames = 0;  // 恢复出帧，清掉连续失败计数
         ++emitted;
         __atomic_store_n(&g_last_emit_us, now, __ATOMIC_RELAXED);
     }
@@ -443,8 +454,14 @@ void send_frames(uint64_t /*timestamp_us*/) {
         // 周期性 pacing 遥测：健康流收敛后 catchup 应接近零；
         // 数值很大说明栈仍在跳 tick，补帧正在起作用。
         //
-        if ((raw_read_logs & 0x3ff) == 0)
+        if ((raw_read_logs & 0x3ff) == 0) {
             info("pacing", static_cast<int>(emitted), static_cast<int>(catchup_frames));
+            // a=最近一帧压缩长度(B), b=该帧交给栈的媒体包数(1=一帧一包)。
+            // 640 档应约 800 B、960 档约 1200 B，且 b 恒为 1；
+            // b>1 说明封包被切片，帧边界语义又坏了。
+            info("l2hc_frame_shape", static_cast<int>(packets.last_frame_bytes()),
+                 static_cast<int>(packets.last_packet_count()));
+        }
         // 自适应码率只在音频真正流动时起作用。
         abr_evaluate(now);
         guard_evaluate(now);
@@ -512,6 +529,15 @@ uint32_t active_bitrate_kbps() {
 
 uint32_t active_readback_bitrate() {
     return static_cast<uint32_t>(vendor_readback_bitrate());
+}
+
+// 最近一帧的封包诊断：让界面能直接确认高码率帧是不是完整交给栈。
+uint32_t last_frame_bytes() {
+    return static_cast<uint32_t>(packets.last_frame_bytes());
+}
+
+uint32_t last_packet_count() {
+    return packets.last_packet_count();
 }
 
 // 距最近一帧输出的毫秒数；从未出帧返回 0xffffffff。

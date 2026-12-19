@@ -43,6 +43,14 @@ final class L2hcSettingsQualityBridge {
     // 单看码率数字无法区分「已配置但没播放」与「正在以该码率出帧」。
     // 0x7fffffff（INT_MAX）= 从未出帧；0..500 = 正在出帧。
     static final String EXTRA_LAST_FRAME_MS = "last_frame_ms";
+    // 最近一帧的封包诊断：压缩长度(B) 与交给栈的媒体包数(1=一帧一包)。
+    // 640/960 断续时用它判断帧是不是被自己切片了。
+    static final String EXTRA_FRAME_BYTES = "frame_bytes";
+    static final String EXTRA_PACKET_COUNT = "packet_count";
+    // 蓝牙进程 -> 独立 App：codec 重协商/起流后，让 App 重发一次空间音效 SPP 命令。
+    // 华为耳机会在音频流重配时把空间模式重置，只靠点按钮时发一次会被冲掉。
+    static final String ACTION_SPATIAL_REASSERT =
+            "io.github.wxxsfxyzm.codecinjector.action.L2HC_SPATIAL_REASSERT";
     // 华为原版空间音效开关：0=关（系统默认 Dolby），1=开（透传给耳机端渲染）。
     static final String ACTION_SPATIAL_SET =
             "io.github.wxxsfxyzm.codecinjector.action.L2HC_SPATIAL_SET";

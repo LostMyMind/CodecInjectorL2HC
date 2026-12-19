@@ -93,3 +93,15 @@ Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeMsSinceLastFrame(JN
     const uint32_t ms = l2hc::ms_since_last_frame();
     return static_cast<jint>(ms > 0x7fffffffu ? 0x7fffffff : ms);
 }
+
+// 最近一帧的封包诊断：压缩帧长度(B) 与交给栈的媒体包数。
+// 老版 native 库没有这两个符号时 Java 侧用 try/catch 兜底，不影响主状态。
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jint JNICALL
+Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeLastFrameBytes(JNIEnv*, jclass) {
+    return static_cast<jint>(l2hc::last_frame_bytes());
+}
+
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jint JNICALL
+Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeLastPacketCount(JNIEnv*, jclass) {
+    return static_cast<jint>(l2hc::last_packet_count());
+}
