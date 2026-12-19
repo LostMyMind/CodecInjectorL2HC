@@ -70,6 +70,8 @@ public:
     // 最近一帧诊断：压缩帧长度与本帧实际交给栈的包数（1 = 单包）。
     size_t last_frame_bytes() const { return last_frame_bytes_; }
     uint32_t last_packet_count() const { return last_packet_count_; }
+    // 驱动层主动丢弃的帧数（tx 队列水位护栏触发；时间戳仍推进，由耳机做丢帧隐藏）。
+    uint32_t skipped() const { return skipped_; }
 
     // 把一个编码帧交给栈；一帧一包模式下不切片，旧模式下切成 MTU 大小的片。
     // 帧为空、分配失败或所有分片都发送失败时返回 false。
@@ -78,12 +80,22 @@ public:
     bool emit(const uint8_t* frame, size_t size, uint32_t pcm_bytes, uint32_t frame_samples);
     // 仅在 emit() 成功后调用：按该帧的采样数推进时间戳。
     void commit() { timestamp_ += pending_samples_; pending_samples_ = 0; }
+    // 主动丢弃一帧（链路/队列拥塞时的降级）：不分配、不入队，但推进 RTP 时间戳，
+    // 让接收端看到一个 10 ms 时间缺口并做丢帧隐藏，而不是让栈清空整队、
+    // 造成数百毫秒的断音。与 commit() 一样只在帧边界调用。
+    // last_frame_bytes_/last_packet_count_ 保持「最近一次真正发出的帧」的诊断值。
+    void skip(uint32_t frame_samples) {
+        pending_samples_ = 0;
+        timestamp_ += frame_samples;
+        ++skipped_;
+    }
     void reset() {
         timestamp_ = 0;
         sequence_ = 0;
         pending_samples_ = 0;
         last_frame_bytes_ = 0;
         last_packet_count_ = 0;
+        skipped_ = 0;
     }
 
 private:
@@ -98,6 +110,7 @@ private:
     uint32_t enqueue_fail_ = 0;
     size_t last_frame_bytes_ = 0;
     uint32_t last_packet_count_ = 0;
+    uint32_t skipped_ = 0;
 };
 
 }  // namespace l2hc

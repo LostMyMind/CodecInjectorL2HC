@@ -103,6 +103,26 @@ int main() {
     assert(!p4.emit(huge, sizeof(huge), 5760, 960));
     assert(sink4.enqueue_calls == 0);
 
+    // 5) 水位护栏主动丢弃（skip）：不分配、不入队，但推进 RTP 时间戳并计数；
+    //    最近一帧诊断值保持上一次真正发出的帧不变；skip 后 commit 是空操作。
+    Sink sink5;
+    g_sink = &sink5;
+    Packetizer p5(672, fake_alloc, fake_enqueue);
+    assert(p5.emit(frame, sizeof(frame), 5760, 960));
+    p5.commit();
+    assert(sink5.enqueue_calls == 1 && sink5.last_timestamp == 0);
+    p5.skip(960);
+    assert(sink5.enqueue_calls == 1);  // 未再入队
+    assert(p5.skipped() == 1);
+    assert(p5.last_frame_bytes() == 1200);
+    assert(p5.last_packet_count() == 1);
+    p5.commit();  // pending_samples_ 已清零：时间戳不再重复推进
+    assert(p5.emit(frame, 4, 5760, 960));
+    assert(sink5.last_timestamp == 960);  // 丢弃的那一帧同样占了一个 10 ms 时间槽
+    assert(sink5.enqueue_calls == 2);
+    p5.reset();
+    assert(p5.skipped() == 0);
+
     g_sink = nullptr;
     return 0;
 }

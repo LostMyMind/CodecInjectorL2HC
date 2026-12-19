@@ -72,6 +72,29 @@ constexpr uint32_t kGuardSafeKbps = 320;                 // 声明档位里公�
 // 阶梯没建起来（还没有协商结果）时的兜底：参考抓包的 320 kbps。
 constexpr uint32_t kFallbackBitrate = 320;
 
+// ---------------------------------------------------------------------------
+// 发送队列水位护栏（驱动层）。
+//
+// 栈的 btif_a2dp_source_enqueue_callback() 一旦发现
+//   fixed_queue_length(tx_audio_queue) + 1 > MAX_OUTPUT_A2DP_FRAME_QUEUE_SZ(28)
+// 就把整队 28 帧全部 osi_free + flush（300 ms 音频瞬间消失，tx_queue_dropouts++）。
+// 320 kbps（413 B/帧）时空口余量充足，队列长不起来；640/960 时每帧 813/1213 B，
+// 一旦空口重传或被 Wi-Fi/2.4G 共存抢占，消费端（L2CAP 5 包窗口 / 控制器 ACL 配额）
+// 落后于 100 帧/秒的生产端，队列就会一路涨到 28 然后整队清空 ——
+// 听感正是「每几秒断一下」（640）或「几乎无法使用」（960）。
+//
+// 驱动层能做的：不把 28 帧的命运交给栈的一次性 flush，而是自己按水位限流。
+//   - kTxQueueHardLimit：队列到这个深度就丢弃当前帧（推进 RTP 时间戳，让耳机做
+//     10 ms 丢帧隐藏），栈的 enqueue 永远不越界，永远不会触发整队清空；
+//   - kTxQueueSoftLimit：队列已经明显堆积时不再单次补发多帧，避免把突发一次性
+//     灌进 L2CAP/AVDT 窗口（bta_av_data_path 的 a2dp_list 超过 3 个也会直接丢包）。
+// 阈值 24 给栈留 4 帧（40 ms）余量；默认 28。
+constexpr uint32_t kTxQueueHardLimit = 24;
+constexpr uint32_t kTxQueueSoftLimit = 6;
+// 单次回调最多补发 2 帧（原为 4）。960 档一帧 1201 B、栈还要拆 2 片，
+// 4 帧补发 = 8 个 AVDTP 写请求瞬时灌入，远超 bta_av 的 a2dp_list 缓冲。
+constexpr uint32_t kMaxDuePerTick = 2;
+
 // 用协商到的掩码重建阶梯。掩码为空时退回 320 kbps 一档。
 void build_ladder(uint16_t mask) {
     g_ladder_size = static_cast<uint32_t>(bitrate_ladder(mask, g_ladder, kBitrateLadderSize));
@@ -206,6 +229,13 @@ uint64_t now_us() {
 
 // 周期性 pacing 遥测的帧计数（每 1024 帧打点一次）。
 uint32_t raw_read_logs;
+// 驱动层遥测（同一发送线程读写，无需原子）：
+uint32_t tx_queue_len;        // 本 tick 开始时栈 tx_audio_queue 的长度（set_transmit_queue_length）
+uint32_t tx_queue_high;       // 当前遥测窗口内见过的最大队列深度
+uint32_t dropped_frames;      // 累计被水位护栏主动丢弃的帧数（时间戳仍推进）
+uint64_t encode_us_total;     // 窗口内 vendor_encode 耗时合计（微秒）
+uint32_t encode_us_samples;   // 窗口内编码次数
+uint32_t max_encode_us;       // 窗口内单帧编码最大耗时（微秒）
 
 void reset() {
     pcm_fill = 0;
@@ -221,6 +251,12 @@ void reset() {
     guard_last_eval = 0;
     guard_last_fail = 0;
     guard_tripped = false;
+    tx_queue_len = 0;
+    tx_queue_high = 0;
+    dropped_frames = 0;
+    encode_us_total = 0;
+    encode_us_samples = 0;
+    max_encode_us = 0;
     packets.reset();
 }
 
@@ -241,6 +277,10 @@ void apply_bitrate(uint32_t kbps) {
     info("l2hc_bitrate", static_cast<int>(kbps), vendor_readback_bitrate());
 }
 
+// 拥塞事件累计：栈的 enqueue 失败（含整队 flush 后的连带失败）+ 驱动层护栏主动丢帧。
+// 自适应档（mode 0）用它做升降档评估，否则护栏丢帧对 ABR 是不可见的。
+uint32_t congestion_events() { return packets.enqueue_fail() + dropped_frames; }
+
 // 自适应模式（0）：ACL 写路径拥塞时沿阶梯降档，长时间干净才升一档。
 // 固定档位不受影响。
 void abr_evaluate(uint64_t now) {
@@ -248,11 +288,11 @@ void abr_evaluate(uint64_t now) {
     if (mode != 0) return;
     if (abr_last_eval == 0) {
         abr_last_eval = now;
-        abr_last_fail = packets.enqueue_fail();
+        abr_last_fail = congestion_events();
         return;
     }
     if (now - abr_last_eval < kAbrEvalMs * 1000) return;
-    const uint32_t fails = packets.enqueue_fail();
+    const uint32_t fails = congestion_events();
     const uint32_t delta = fails >= abr_last_fail ? fails - abr_last_fail : 0;
     abr_last_eval = now;
     abr_last_fail = fails;
@@ -286,11 +326,11 @@ void guard_evaluate(uint64_t now) {
     if (current < kGuardMinKbps) return;
     if (guard_last_eval == 0) {
         guard_last_eval = now;
-        guard_last_fail = packets.enqueue_fail();
+        guard_last_fail = congestion_events();
         return;
     }
     if (now - guard_last_eval < 1000ULL * 1000) return;
-    const uint32_t fails = packets.enqueue_fail();
+    const uint32_t fails = congestion_events();
     const uint32_t delta = fails >= guard_last_fail ? fails - guard_last_fail : 0;
     guard_last_eval = now;
     guard_last_fail = fails;
@@ -375,6 +415,12 @@ void init(const port::PeerParams* peer, void* codec, Read read, Enqueue write) {
     __atomic_store_n(&active_bitrate, bitrate, __ATOMIC_RELAXED);
     reset();
     info("l2hc_encoder_init", static_cast<int>(sample_rate), static_cast<int>(frame_samples));
+    // 链路能力快照：a 位0=EDR(2 Mbps 物理层可用)、位1=对端声明 3 Mbps EDR；b=stream_mtu。
+    // 640/960 kbps 在空口上需要 2-DH5 / 3-DH5：若位1为 0，链路只有 2 Mbps EDR，
+    // 960 kbps（约 75% 占空比）在重传/共存下没有余量，这属于链路能力上限而非编码器问题。
+    const int edr = (peer && peer->is_edr) ? 1 : 0;
+    const int three_mbps = (peer && peer->supports_3mbps) ? 1 : 0;
+    info("l2hc_peer_link", edr | (three_mbps << 1), static_cast<int>(mtu));
     // 协商结果单独打一行，便于核对「宣告的」与「实跑的」是否一致。
     info("l2hc_encoder_bitrate", static_cast<int>(bitrate),
          static_cast<int>(codec_bitrate_mask(codec)));
@@ -403,19 +449,25 @@ void send_frames(uint64_t /*timestamp_us*/) {
     //
     const uint64_t now = now_us();
     if (pacing_clock == 0) pacing_clock = now;
-    uint64_t elapsed = now > pacing_clock ? now - pacing_clock : 0;
+    const uint64_t elapsed = now > pacing_clock ? now - pacing_clock : 0;
     const uint64_t slot = static_cast<uint64_t>(kIntervalMs) * 1000;
     uint32_t due = static_cast<uint32_t>(elapsed / slot);
     // 长时间停顿（AVRCP 暂停 / codec 重启）不能一口气倒出一堆陈旧帧。
-    // 重新锚定到当前时刻，只发一帧新鲜帧。
+    // 重新锚定到当前时刻，只发一帧新鲜帧。pacing_clock 回退一个 slot，
+    // 循环末尾再按「已处理的 slot 数」统一推进，正好落到 now。
     if (elapsed > 100 * 1000) {
-        pacing_clock = now;
+        pacing_clock = now > slot ? now - slot : 0;
         due = 1;
     }
     if (due == 0) return;
-    if (due > 4) due = 4;  // 限制单次回调的补帧量
+    if (due > kMaxDuePerTick) due = kMaxDuePerTick;  // 限制单次回调的补帧量
+    // 队列开始堆积时放弃补帧（只发 1 帧）：高码率下 2~4 帧补发会一次性把多个
+    // AVDTP 分片灌进 L2CAP 5 包窗口 / bta_av a2dp_list（>3 直接丢包）。
+    // 没补上的 slot 留在 pacing_clock 欠账里，等队列排空再以每次 ≤2 帧追回。
+    if (due > 1 && tx_queue_len >= kTxQueueSoftLimit) due = 1;
 
     uint32_t emitted = 0;
+    uint32_t dropped = 0;
     for (uint32_t i = 0; i < due; ++i) {
         if (pcm_fill < block_bytes) {
             const uint32_t want = block_bytes - pcm_fill;
@@ -429,8 +481,24 @@ void send_frames(uint64_t /*timestamp_us*/) {
             if (pcm_fill < block_bytes) break;  // 真的短读：保留部分数据，不推进时钟
         }
 
+        // 队列水位护栏：栈的 tx_audio_queue 已到安全上限，主动丢弃当前帧。
+        // 时间戳照常推进（packets.skip），耳机看到 10 ms 缺口做隐藏；
+        // 绝不喂到 28 让 enqueue_callback 把整队 28 帧清空（数百毫秒静音）。
+        if (tx_queue_len + emitted >= kTxQueueHardLimit) {
+            pcm_fill = 0;
+            packets.skip(frame_samples);
+            ++dropped;
+            ++dropped_frames;
+            continue;
+        }
+
         alignas(8) uint8_t out[kMaxFrameBytes];
+        const uint64_t enc_begin = now_us();
         const int size = vendor_encode(pcm, block_bytes, out, sizeof(out));
+        const uint32_t enc_us = static_cast<uint32_t>(now_us() - enc_begin);
+        encode_us_total += enc_us;
+        ++encode_us_samples;
+        if (enc_us > max_encode_us) max_encode_us = enc_us;
         pcm_fill = 0;
         if (size <= 0) {
             // 偶发编码失败：只跳过这一帧，绝不让整条流永久静音。
@@ -451,18 +519,17 @@ void send_frames(uint64_t /*timestamp_us*/) {
         packets.commit();
         skipped_frames = 0;  // 恢复出帧，清掉连续失败计数
         ++emitted;
-        __atomic_store_n(&g_last_emit_us, now, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_last_emit_us, now_us(), __ATOMIC_RELAXED);
     }
 
-    // 按实际上线的帧数推进。如果 PCM 短读让我们提前停下，
-    // pacing_clock 会滞后，下次回调补上 —— RTP 时间绝不会记到未发出的音频上。
-    //
-    if (emitted) {
-        pacing_clock += static_cast<uint64_t>(emitted) * slot;
-        catchup_frames += (emitted - 1);
-        // 周期性 pacing 遥测：健康流收敛后 catchup 应接近零；
-        // 数值很大说明栈仍在跳 tick，补帧正在起作用。
-        //
+    // 按「已处理（发出或主动丢弃）的 slot 数」推进发送时钟：护栏丢掉的帧同样
+    // 消耗了一个 10 ms slot（RTP 时间戳已推进）。若只按发出帧数推进，欠账会
+    // 累积成下一轮追帧突发。PCM 短读提前 break 的 slot 不计入，下次回调再补。
+    if (emitted || dropped) {
+        pacing_clock += static_cast<uint64_t>(emitted + dropped) * slot;
+        catchup_frames += (emitted > 1 ? emitted - 1 : 0);
+        // 周期性 pacing/链路遥测：健康流收敛后 catchup 应接近零，
+        // dropped 应为 0、tx_queue_high 应远小于 24。
         if ((raw_read_logs & 0x3ff) == 0) {
             info("pacing", static_cast<int>(emitted), static_cast<int>(catchup_frames));
             // a=最近一帧压缩长度(B), b=该帧交给栈的媒体包数(1=一帧一包)。
@@ -470,6 +537,20 @@ void send_frames(uint64_t /*timestamp_us*/) {
             // b>1 说明封包被切片，帧边界语义又坏了。
             info("l2hc_frame_shape", static_cast<int>(packets.last_frame_bytes()),
                  static_cast<int>(packets.last_packet_count()));
+            // 窗口内编码耗时：a=平均微秒/帧, b=最慢一帧。96 kHz 下 960 kbps 走
+            // 编码库的 HighCost 路径，指令数比 320 高约 41%，用它判断是否逼近 10 ms 预算。
+            const int avg_us = encode_us_samples
+                    ? static_cast<int>(encode_us_total / encode_us_samples) : 0;
+            info("l2hc_encode_time", avg_us, static_cast<int>(max_encode_us));
+            // 传输水位：a=窗口内 tx_audio_queue 峰值, b=累计主动丢帧数。
+            // 峰值长期贴近 24 ⇒ 空口/控制器吞吐低于码率，链路成为瓶颈；
+            // 峰值接近 0 而仍有丢帧 ⇒ 时间戳/解码侧问题，另查。
+            info("l2hc_transport", static_cast<int>(tx_queue_high),
+                 static_cast<int>(dropped_frames));
+            tx_queue_high = tx_queue_len;
+            encode_us_total = 0;
+            encode_us_samples = 0;
+            max_encode_us = 0;
         }
         // 自适应码率只在音频真正流动时起作用。
         abr_evaluate(now);
@@ -477,7 +558,12 @@ void send_frames(uint64_t /*timestamp_us*/) {
     }
 }
 
-void set_transmit_queue_length(size_t) {}
+void set_transmit_queue_length(size_t length) {
+    // 栈在每个 10 ms tick 的 send_frames() 之前调用，传入 tx_audio_queue 当前长度。
+    // 这是驱动层唯一的「消费端落后程度」反馈：拿它做水位限流（见 send_frames）。
+    tx_queue_len = static_cast<uint32_t>(length);
+    if (tx_queue_len > tx_queue_high) tx_queue_high = tx_queue_len;
+}
 
 const port::EncoderInterface kInterface{
     init, cleanup, reset, reset, interval_ms, effective_frame_size,
@@ -502,7 +588,7 @@ void set_quality_mode(uint32_t mode) {
     // 用户主动换档 = 给高档位一次新的机会，清掉护栏的一次性降档标记。
     guard_tripped = false;
     guard_last_eval = 0;
-    guard_last_fail = packets.enqueue_fail();
+    guard_last_fail = congestion_events();
     if (vendor_ready()) apply_bitrate(bitrate_for_mode(safe));
 }
 
@@ -529,7 +615,7 @@ void set_target_kbps(uint32_t kbps) {
     abr_last_eval = 0;
     guard_tripped = false;
     guard_last_eval = 0;
-    guard_last_fail = packets.enqueue_fail();
+    guard_last_fail = congestion_events();
     if (vendor_ready()) apply_bitrate(target ? target : bitrate_for_mode(mode));
     info("l2hc_target_kbps", static_cast<int>(target), static_cast<int>(mode));
 }
