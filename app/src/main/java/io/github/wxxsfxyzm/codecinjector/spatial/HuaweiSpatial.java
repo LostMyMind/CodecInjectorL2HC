@@ -55,10 +55,20 @@ public final class HuaweiSpatial {
     private static final byte COMMAND = (byte) 0xB4;
     private static final byte FEATURE = 0x18;
     private static final byte FIELD_MODE = 0x02;
+    // 华为头部追踪是两层：0x18 设空间模式，0x0B 开关耳机端六轴 IMU 的头动采集。
+    // 只设 0x18=头部跟踪而不开 0x0B，回读模式正确但 IMU 不工作 → 没有头随动听感。
+    // HuaweiPods 把两者做成两个独立开关，这里按空间模式联动。
+    private static final byte FEATURE_HEAD_MOTION = 0x0B;
 
     /** 状态回报里 {2B B4 01 01 18 02 01} 之后紧跟模式字节。 */
     private static final byte[] STATE_PREFIX = {
             SERVICE, COMMAND, 0x01, 0x01, FEATURE, FIELD_MODE, 0x01};
+
+    /** 头动采集开关的权威帧（与 HuaweiPods 抓包一致，CRC 已校验）。 */
+    static final byte[] HEAD_MOTION_ON =
+            fromHex("5A0009002BB401010B020101F0B7");
+    static final byte[] HEAD_MOTION_OFF =
+            fromHex("5A0009002BB401010B020100E096");
 
     private static final UUID SPP_UUID =
             UUID.fromString("00001101-0000-1000-8000-00805F9B34FB");
@@ -184,6 +194,13 @@ public final class HuaweiSpatial {
             session.write(frame);
             Log.w(TAG, "stage=spatial event=write mode=" + mode
                     + " frame=" + hex(frame) + " via=" + session.label);
+            // 头部追踪需要第二个命令打开耳机端六轴 IMU 的头动采集（feature 0x0B）。
+            // 只设 0x18=头部跟踪而不发这个，模式回读正确但没有头随动听感。
+            // 在同一 SPP 会话紧接着写；固定/关闭时关掉头动采集以免空转耗电。
+            byte[] motion = (mode == MODE_HEAD_TRACKING) ? HEAD_MOTION_ON : HEAD_MOTION_OFF;
+            session.write(motion);
+            Log.w(TAG, "stage=spatial event=head_motion mode=" + mode
+                    + " frame=" + hex(motion) + " via=" + session.label);
             byte[] rx = session.waitForState(READ_WINDOW_MS);
             int reported = parseState(rx);
             if (reported == mode) {

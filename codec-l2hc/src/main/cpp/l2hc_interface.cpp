@@ -59,12 +59,12 @@ constexpr uint32_t kAbrDownFails = 3;      // 窗口内 >=3 次失败 => 降档
 constexpr uint32_t kAbrUpTicks = 30;       // 30 秒零失败才允许升档
 constexpr uint64_t kAbrCooldownUs = 60ULL * 1000 * 1000;  // 降档后 60 秒冷却
 
-// 固定高档位（>=528 kbps）的 ACL 拥塞护栏。自适应模式本来就会沿阶梯降档，
-// 但用户选了固定 640/960 时 abr_evaluate() 直接返回，ACL 一拥塞就连续丢帧、
-// 表现为卡/爆音。护栏只在持续失败时一次性降到声明档位的最高值（通常 320），
-// 本次会话不再回升；下次 init() 仍从用户选的档位起步。
-// false = 回到当前 main 行为（固定档位完全不降）。
-constexpr bool kHighTierGuard = true;
+// 固定高档位（>=528 kbps）的 ACL 拥塞护栏。
+// 2026-12-19 真机回退：该护栏会让用户明确选的 960 在 ACL 抖动时自动掉到 320，
+// 而用户反馈华为原版（无此护栏）在同码率下并不断续。说明降档比偶发丢帧更不可接受，
+// 且 960/640 的断续另有根因（见 kMaxFragmentAttempts 的回退说明）。
+// false = 固定档位完全不自动降档，用户选什么就跑什么；自适应档仍由 abr_evaluate 管理。
+constexpr bool kHighTierGuard = false;
 constexpr uint32_t kGuardMinKbps = 528;
 constexpr uint32_t kGuardDownFails = kAbrDownFails * 2;  // 比自适应更保守
 constexpr uint32_t kGuardSafeKbps = 320;                 // 声明档位里公认稳定档

@@ -64,18 +64,20 @@ int main() {
     assert(p1.emit(frame, 4, 5760, 960));
     assert(sink1.last_timestamp == 960);
 
-    // 2) 首片前两次 enqueue 失败、第三次成功：整帧仍算成功。
-    //    重试成功的抖动不算 enqueue_fail（不需要降档），时间戳只在提交后推进。
+    // 2) 不重发语义（kMaxFragmentAttempts=1）：首片失败即整帧失败，
+    //    且只计一次 enqueue_fail，不会把一次拥塞放大成多次降档触发。
+    //    首片失败后不再尝试续片，时间戳不推进。
     Sink sink2;
-    sink2.fail_first_n = 2;
+    sink2.fail_first_n = 1;
     g_sink = &sink2;
     Packetizer p2(672, fake_alloc, fake_enqueue);
-    assert(p2.emit(frame, sizeof(frame), 5760, 960));
-    assert(sink2.enqueue_calls == 4);  // 首片 3 次 + 续片 1 次
-    assert(p2.enqueue_fail() == 0 && p2.enqueue_ok() == 2);
-    p2.commit();
+    assert(!p2.emit(frame, sizeof(frame), 5760, 960));
+    assert(sink2.enqueue_calls == 1);  // 只发首片，失败即止
+    assert(p2.enqueue_fail() == 1 && p2.enqueue_ok() == 0);
+    p2.commit();  // 空操作
+    assert(sink2.last_timestamp == 0);
 
-    // 3) 重试耗尽：整帧失败，不设置待提交采样数。
+    // 3) 全部 enqueue 失败：整帧失败，调用次数等于重发上限。
     Sink sink3;
     sink3.fail_first_n = 100;
     g_sink = &sink3;

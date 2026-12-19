@@ -47,6 +47,27 @@ public class HuaweiSpatialTest {
         assertEquals("5A0009002BB401011802010240AF", hex(HuaweiSpatial.buildSetFrame(2)));
     }
 
+    @Test public void headMotionFramesMatchCapture() {
+        // 头动采集（feature 0x0B）是头部追踪必需的第二个命令，
+        // 向量来自 HuaweiPods 抓包，CRC 已逐字节校验。
+        assertEquals("5A0009002BB401010B020101F0B7",
+                hex(HuaweiSpatial.HEAD_MOTION_ON));
+        assertEquals("5A0009002BB401010B020100E096",
+                hex(HuaweiSpatial.HEAD_MOTION_OFF));
+    }
+
+    @Test public void headMotionFrameCrcIsValid() {
+        for (byte[] frame : new byte[][] {
+                HuaweiSpatial.HEAD_MOTION_ON, HuaweiSpatial.HEAD_MOTION_OFF}) {
+            assertEquals(14, frame.length);
+            assertEquals(0x0B, frame[8] & 0xFF);  // feature = 头动控制
+            assertEquals(0x02, frame[9] & 0xFF);  // field = 开关
+            int crc = HuaweiSpatial.crc16Xmodem(frame, 12);
+            assertEquals((crc >>> 8) & 0xFF, frame[12] & 0xFF);
+            assertEquals(crc & 0xFF, frame[13] & 0xFF);
+        }
+    }
+
     @Test public void setFrameShape() {
         byte[] frame = HuaweiSpatial.buildSetFrame(1);
         assertEquals(14, frame.length);

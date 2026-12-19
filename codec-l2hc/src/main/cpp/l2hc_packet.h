@@ -28,9 +28,14 @@ constexpr size_t kPayloadHeaderSize = 1;
 // send_frames() 随即置 faulted，表现为「960 档几秒后彻底静音」。
 // kBufferBytes(0x1010) - BT_HDR - kMediaOffset 约 4050 B，2048 仍安全。
 constexpr size_t kMaxFrameBytes = 2048;
-// 单个 ACL 分片 enqueue 失败时最多重发的次数（0 = 关闭，回到基线行为）。
+// 单个 ACL 分片 enqueue 失败时最多重发的次数（1 = 不重发，回到基线行为）。
 // enqueue 回调拿走包所有权（成功失败都一样），所以每次重发都重新分配一块。
-constexpr int kMaxFragmentAttempts = 3;  // 首次 + 2 次重发
+//
+// 2026-12-19 真机回退：3 次重发在高码率（640/960，一帧切成 2 片）下把 ACL 拥塞
+// 放大 3 倍，重发包与正常包争抢同一条链路，制造出的断续比它要掩盖的丢帧更严重；
+// 用户实测华为原版（无重发）在同码率下并不断续。回到 1 = 每片只发一次，
+// 整帧失败仍由 commit() 保证 RTP 时钟不推进（这个修复保留）。
+constexpr int kMaxFragmentAttempts = 1;  // 不重发：每片只尝试一次
 constexpr size_t kPayloadMax = kBufferBytes - sizeof(BtHdr) - kMediaOffset;
 
 // 在栈缓冲里构造包并逐个交给 enqueue 回调，无论结果如何包归回调所有。
