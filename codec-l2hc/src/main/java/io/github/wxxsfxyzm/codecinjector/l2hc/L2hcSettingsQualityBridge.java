@@ -36,6 +36,10 @@ final class L2hcSettingsQualityBridge {
     static final String EXTRA_LADDER = "ladder";
     // 编码器实际在跑的码率（kbps，0=还没起流）。界面用它区分「已请求」和「已生效」。
     static final String EXTRA_ACTUAL_KBPS = "actual_kbps";
+    // 距最近一帧实际输出的毫秒数。界面用它判断「是否真的在推流」，
+    // 单看码率数字无法区分「已配置但没播放」与「正在以该码率出帧」。
+    // 0x7fffffff（INT_MAX）= 从未出帧；0..500 = 正在出帧。
+    static final String EXTRA_LAST_FRAME_MS = "last_frame_ms";
     // 华为原版空间音效开关：0=关（系统默认 Dolby），1=开（透传给耳机端渲染）。
     static final String ACTION_SPATIAL_SET =
             "io.github.wxxsfxyzm.codecinjector.action.L2HC_SPATIAL_SET";

@@ -8,6 +8,7 @@
     <string name="device_unknown">未检测到已配对的华为耳机</string>
     <string name="label_requested">请求码率</string>
     <string name="label_actual">编码器实际码率</string>
+    <string name="streaming_unknown">推流状态不可用</string>
     <string name="label_ladder">耳机声明档位</string>
     <string name="value_waiting">—</string>
     <string name="status_initial">状态：等待蓝牙进程…</string>

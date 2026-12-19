@@ -517,6 +517,14 @@ public final class L2hcFeature implements CodecFeature {
         // 实际生效码率与请求档位分开上报：选了 960 但 vendor 拒绝配置时，
         // 界面必须如实显示仍在 320，而不是假装「已生效」。
         int actualKbps = L2hcNative.nativeActiveBitrateKbps();
+        // 距上一帧的毫秒数：让界面能区分「已配置码率但没在播放」与「正在以该码率出帧」。
+        // 单看码率数字无法判断是否在推流，用户明确需要这个信号。
+        int lastFrameMs;
+        try {
+            lastFrameMs = L2hcNative.nativeMsSinceLastFrame();
+        } catch (Throwable ignored) {
+            lastFrameMs = Integer.MAX_VALUE;  // native 不可用时按「从未出帧」处理
+        }
         // 显式发给两个包（Settings 开发者选项 + 独立 App），不用隐式广播，
         // 免得被后台广播限制或同名 action 的第三方 receiver 误收。
         for (String target : new String[] {PortRuntime.SETTINGS, APP_PACKAGE}) {
@@ -524,7 +532,8 @@ public final class L2hcFeature implements CodecFeature {
                     .setPackage(target)
                     .putExtra(L2hcSettingsQualityBridge.EXTRA_MODE, qualityMode)
                     .putExtra(L2hcSettingsQualityBridge.EXTRA_LADDER, ladder)
-                    .putExtra(L2hcSettingsQualityBridge.EXTRA_ACTUAL_KBPS, actualKbps);
+                    .putExtra(L2hcSettingsQualityBridge.EXTRA_ACTUAL_KBPS, actualKbps)
+                    .putExtra(L2hcSettingsQualityBridge.EXTRA_LAST_FRAME_MS, lastFrameMs);
             context.sendBroadcast(state, null, options.toBundle());
             Intent spatial = new Intent(L2hcSettingsQualityBridge.ACTION_SPATIAL_STATE)
                     .setPackage(target)
@@ -787,6 +796,12 @@ public final class L2hcFeature implements CodecFeature {
                 if (L2hcSettingsQualityBridge.ACTION_KBPS_SET.equals(action)) {
                     int kbps = intent.getIntExtra(L2hcSettingsQualityBridge.EXTRA_KBPS, 0);
                     setQualityMode(ctx, modeForKbps(kbps), prefs);
+                    return;
+                }
+                if (L2hcSettingsQualityBridge.ACTION_QUERY.equals(action)) {
+                    // 纯状态回发：App 会每秒轮询一次以刷新「实际码率/推流状态」。
+                    // 绝不能走 setQualityMode——那会反复 vendor_configure 编码器导致卡顿。
+                    broadcastState(ctx);
                     return;
                 }
                 int mode = L2hcSettingsQualityBridge.ACTION_SET.equals(action)
