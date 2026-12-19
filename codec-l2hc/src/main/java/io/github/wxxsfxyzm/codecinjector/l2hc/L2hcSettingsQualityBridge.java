@@ -36,6 +36,8 @@ final class L2hcSettingsQualityBridge {
     static final String EXTRA_LADDER = "ladder";
     // 编码器实际在跑的码率（kbps，0=还没起流）。界面用它区分「已请求」和「已生效」。
     static final String EXTRA_ACTUAL_KBPS = "actual_kbps";
+    // 显式目标码率（kbps，0=自适应）：App 按 kbps 直接控制，不依赖 mode 索引。
+    static final String EXTRA_TARGET_KBPS = "target_kbps";
     // 编码器 so 内部 GetParam 读回的码率（诊断用，0=无读回）。
     // 请求/实际/读回三者并列，才能判断 so 到底有没有接受高码率。
     static final String EXTRA_READBACK_KBPS = "readback_kbps";

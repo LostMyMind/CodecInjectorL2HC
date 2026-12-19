@@ -13,6 +13,17 @@ final class L2hcNative {
      */
     static native void nativeSetQualityMode(int mode);
 
+    /**
+     * 独立 App 直接按 kbps 指定固定码率（0=自适应）。独立于显示档位表：
+     * 显示表只在起流时构建，按 mode 索引映射会在表为空/未刷新时把 640/960
+     * 误落到 0（自适应=320）。这条路径是显式目标码率，选多少就是多少，
+     * 起流（init）与热切换都优先使用，跨重连与蓝牙进程重启保持。
+     */
+    static native void nativeSetTargetKbps(int kbps);
+
+    /** 当前显式目标码率（kbps，0=未指定，走自适应/档位表）。 */
+    static native int nativeTargetKbps();
+
     /** 启用让耳机通告 L2HC 的 Echo1 audio-SDP 握手。 */
     static native void nativeSetEchoEnabled(boolean enabled);
 

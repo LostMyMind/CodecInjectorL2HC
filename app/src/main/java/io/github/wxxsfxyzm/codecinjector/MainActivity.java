@@ -42,12 +42,11 @@ public final class MainActivity extends Activity {
     private static final String ACTION_QUERY = ACTION_PREFIX + "L2HC_QUALITY_QUERY";
     private static final String ACTION_STATE = ACTION_PREFIX + "L2HC_QUALITY_STATE";
     private static final String ACTION_SPATIAL_SET = ACTION_PREFIX + "L2HC_SPATIAL_SET";
-    private static final String ACTION_SPATIAL_REASSERT =
-            ACTION_PREFIX + "L2HC_SPATIAL_REASSERT";
     private static final String EXTRA_KBPS = "kbps";
     private static final String EXTRA_MODE = "mode";
     private static final String EXTRA_LADDER = "ladder";
     private static final String EXTRA_ACTUAL_KBPS = "actual_kbps";
+    private static final String EXTRA_TARGET_KBPS = "target_kbps";
     private static final String EXTRA_READBACK_KBPS = "readback_kbps";
     private static final String EXTRA_LAST_FRAME_MS = "last_frame_ms";
     private static final String EXTRA_FRAME_BYTES = "frame_bytes";
@@ -55,10 +54,6 @@ public final class MainActivity extends Activity {
     private static final String EXTRA_SPATIAL = "spatial";
     private static final String BLUETOOTH_PACKAGE = "com.android.bluetooth";
     private static final long POLL_INTERVAL_MS = 1000L;
-    // 换档后流重协商需要一点时间落定，再重发空间音效命令才不会被再冲掉。
-    private static final long REASSERT_DELAY_MS = 1500L;
-    // 多个触发源（换档、codec listener、回前台）可能同时到来，做时间窗去重。
-    private static final long REASSERT_MIN_GAP_MS = 1200L;
 
     private static final String PREFS = "codecinjector_app";
     private static final String PREF_KBPS = "bitrate_kbps";
@@ -168,9 +163,9 @@ public final class MainActivity extends Activity {
                 + "；生效值见上方「实际码率 / 推流状态」");
         // 立即拉一次状态，让用户尽快看到是否生效。
         sendToBluetooth(new Intent(ACTION_QUERY));
-        // 码率切换会触发 vendor 重配 / 流重协商，华为耳机此时会把空间音效模式
-        // 重置。延迟重发一次当前空间模式，避免「换档后头部追踪失效」。
-        handler.postDelayed(() -> reassertSpatial("换档后"), REASSERT_DELAY_MS);
+        // 注意：不在这里自动重发空间音效 SPP 命令。切码率时立刻打开 SPP 会话
+        // 会干扰耳机音频链路（实测会让选择失效/回落到 320），空间音效只在
+        // 用户点空间按钮时写入一次即可。
     }
 
     private void setSpatial(int mode) {
@@ -202,30 +197,6 @@ public final class MainActivity extends Activity {
                     spatialResult.setText("写入失败或耳机未回读确认（" + result.detail + "）"
                             + "；请确认耳机支持独立空间音频并已开启 SPP 控制");
                     status.setText("空间音效未确认生效");
-                }
-            });
-        });
-    }
-
-    /**
-     * 起流 / 换档 / 回前台后重发空间音效命令。耳机端模式会被音频流重配冲掉，
-     * 只靠用户点按钮时发一次是不够的。多个触发源用时间窗去重，避免命令互相打断。
-     */
-    private void reassertSpatial(String reason) {
-        if (selectedSpatial == HuaweiSpatial.MODE_OFF || headset == null) return;
-        final long now = System.currentTimeMillis();
-        if (now - lastReassertMs < REASSERT_MIN_GAP_MS) return;
-        lastReassertMs = now;
-        final BluetoothDevice device = headset;
-        final int mode = selectedSpatial;
-        executor.execute(() -> {
-            final HuaweiSpatial.Result result = HuaweiSpatial.apply(device, mode);
-            runOnUiThread(() -> {
-                if (result.ok()) {
-                    spatialResult.setText("耳机已确认：" + HuaweiSpatial.label(result.reportedMode)
-                            + "（" + reason + "自动重发）");
-                } else {
-                    spatialResult.setText(reason + "自动重发后未确认（" + result.detail + "）");
                 }
             });
         });
@@ -365,9 +336,6 @@ public final class MainActivity extends Activity {
         super.onStart();
         registerReceiver();
         startPolling();
-        // 从后台回到前台：SPP 会话在 onStop() 被关闭，耳机可能也经历了重连 /
-        // 流重配，重新确认一次当前空间模式。
-        handler.postDelayed(() -> reassertSpatial("回前台"), 800L);
     }
 
     @Override protected void onStop() {
@@ -409,11 +377,6 @@ public final class MainActivity extends Activity {
         receiver = new BroadcastReceiver() {
             @Override public void onReceive(Context ctx, Intent intent) {
                 String action = intent.getAction();
-                if (ACTION_SPATIAL_REASSERT.equals(action)) {
-                    // 蓝牙进程在 codec 重协商/起流后通知：耳机空间模式已被重置，需重发。
-                    reassertSpatial("流重协商");
-                    return;
-                }
                 if (ACTION_STATE.equals(action) && intent.hasExtra(EXTRA_LADDER)) {
                     int[] received = intent.getIntArrayExtra(EXTRA_LADDER);
                     if (received != null) ladder = received;
@@ -428,9 +391,12 @@ public final class MainActivity extends Activity {
                     // 旧代码每秒轮询都会把 640/960 覆盖回蓝牙进程的 320，
                     // 这正是「选了没反应、界面锁死 320」的显示层成因。
                     if (!userPickedBitrate) {
+                        // 优先用 native 的显式目标码率（App 直接按 kbps 下发，0=自适应）；
+                        // 老版本没有这个 extra 时再退回按 mode 查阶梯。
+                        int target = intent.getIntExtra(EXTRA_TARGET_KBPS, 0);
                         int mode = intent.getIntExtra(EXTRA_MODE, 0);
-                        int kbps = kbpsAt(ladder, mode);
-                        if (kbps > 0) {
+                        int kbps = target > 0 ? target : kbpsAt(ladder, mode);
+                        if (kbps > 0 && kbps != selectedKbps) {
                             selectedKbps = kbps;
                             prefs.edit().putInt(PREF_KBPS, kbps).apply();
                         }
@@ -441,7 +407,6 @@ public final class MainActivity extends Activity {
             }
         };
         IntentFilter filter = new IntentFilter(ACTION_STATE);
-        filter.addAction(ACTION_SPATIAL_REASSERT);
         registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
         receiverRegistered = true;
     }

@@ -58,6 +58,9 @@ public final class L2hcFeature implements CodecFeature {
     private static final String PREFS_NAME = "codecinjector_l2hc";
     private static final String PREFS_FORMER = "l2hc_port";
     private static final String PREF_QUALITY = "quality_mode";
+    // 独立 App 的显式目标码率（kbps，0=自适应）。与 quality_mode 分开存：
+    // App 按 kbps 直接控制，不依赖显示表 mode 索引，进程重启/重连后据此恢复。
+    private static final String PREF_TARGET_KBPS = "target_kbps";
     // 华为原版空间音效开关：0=关（默认，走系统 Dolby），1=开（透传给耳机端渲染）。
     private static final String PREF_SPATIAL = "spatial_mode";
     // 档位扩展到 0..4 后的一次性迁移标记。旧语义 1=640/2=320/3=192，
@@ -495,10 +498,31 @@ public final class L2hcFeature implements CodecFeature {
         if (kbps <= 0) return 0;
         int[] pairs = L2hcNative.nativeDisplayEntries();
         if (pairs == null) return 0;
-        for (int i = 1; i + 1 < pairs.length; i += 2) {
+        // 先找固定档（跳过第 0 项自适应：它与声明最高档同值，抢到它会把
+        // 用户选的固定 320 变成自适应，遇拥塞还会自动降档）。
+        for (int i = 3; i < pairs.length; i += 2) {
             if (pairs[i] == kbps) return i / 2;
         }
+        // 再退回看自适应项（仅当该码率只出现在第 0 项）。
+        if (pairs.length > 1 && pairs[1] == kbps) return 0;
         return 0;
+    }
+
+    /**
+     * 独立 App 的码率控制：直接按 kbps 下发到 native（nativeSetTargetKbps），
+     * 不再经过「显示表 -> mode 索引」：显示表只在起流时构建，未起流或重连窗口内
+     * 表为空，按 mode 映射会把 640/960 算成 0（自适应=320），表现就是选什么都锁死 320。
+     */
+    private static void applyKbps(Context context, int kbps, SharedPreferences prefs) {
+        final int target = kbps > 0 ? kbps : 0;
+        L2hcNative.nativeSetTargetKbps(target);
+        qualityMode = modeForKbps(target);  // 仅用于回显 / 兼容旧字段
+        if (prefs != null) {
+            prefs.edit().putInt(PREF_TARGET_KBPS, target)
+                    .putInt(PREF_QUALITY, qualityMode).apply();
+        }
+        log("stage=l2hc_kbps requested=" + target + " mode=" + qualityMode);
+        broadcastState(context);
     }
 
     private static void setQualityMode(Context context, int mode, SharedPreferences prefs) {
@@ -533,6 +557,14 @@ public final class L2hcFeature implements CodecFeature {
         } catch (Throwable ignored) {
             lastFrameMs = Integer.MAX_VALUE;  // native 不可用时按「从未出帧」处理
         }
+        // 显式目标码率（0=自适应）：App 用它回显「已请求」，
+        // 与 actualKbps 区分开，能直接看出请求与生效是否一致。
+        int targetKbps;
+        try {
+            targetKbps = L2hcNative.nativeTargetKbps();
+        } catch (Throwable ignored) {
+            targetKbps = 0;
+        }
         // 最近一帧的封包形状：让界面确认高码率帧是完整交给栈，还是被自己切片。
         int frameBytes = 0;
         int packetCount = 0;
@@ -550,6 +582,7 @@ public final class L2hcFeature implements CodecFeature {
                     .putExtra(L2hcSettingsQualityBridge.EXTRA_MODE, qualityMode)
                     .putExtra(L2hcSettingsQualityBridge.EXTRA_LADDER, ladder)
                     .putExtra(L2hcSettingsQualityBridge.EXTRA_ACTUAL_KBPS, actualKbps)
+                    .putExtra(L2hcSettingsQualityBridge.EXTRA_TARGET_KBPS, targetKbps)
                     .putExtra(L2hcSettingsQualityBridge.EXTRA_READBACK_KBPS, readbackKbps)
                     .putExtra(L2hcSettingsQualityBridge.EXTRA_LAST_FRAME_MS, lastFrameMs)
                     .putExtra(L2hcSettingsQualityBridge.EXTRA_FRAME_BYTES, frameBytes)
@@ -699,6 +732,13 @@ public final class L2hcFeature implements CodecFeature {
         }
         L2hcNative.nativeSetQualityMode(qualityMode);
         log("stage=l2hc_quality restored=" + qualityMode);
+        // 独立 App 的显式目标码率优先于档位表：必须在 setQualityMode 之后再设，
+        // 因为 set_quality_mode() 会清掉目标码率（切回按表驱动）。
+        int savedTarget = restored.getInt(PREF_TARGET_KBPS, 0);
+        if (savedTarget > 0) {
+            L2hcNative.nativeSetTargetKbps(savedTarget);
+            log("stage=l2hc_target_kbps restored=" + savedTarget);
+        }
         // 华为原版空间音效：恢复上次选择并写入 native。native 侧 install() 也
         // 从 persist 属性读过一次，这里用 Prefs 的值覆盖，保证界面与持久一致。
         spatialMode = restored.getInt(PREF_SPATIAL, 0) == 1 ? 1 : 0;
@@ -785,15 +825,6 @@ public final class L2hcFeature implements CodecFeature {
             if (current == null || !CODEC.matches(current)) return;
             // 协商完成后把真实阶梯同步给 Settings，让开发者选项显示真实 kbps。
             broadcastState(host.context);
-            // 音频流重协商会把耳机端的空间音效模式重置（华为耳机的已知行为）：
-            // 通知独立 App 把当前选择的空间模式 SPP 命令再发一次，否则
-            // 「码率切换后头部追踪失效」。App 侧做时间窗去重，不会重复刷命令。
-            BroadcastOptions reassertOptions = BroadcastOptions.makeBasic();
-            reassertOptions.setShareIdentityEnabled(true);
-            host.context.sendBroadcast(
-                    new Intent(L2hcSettingsQualityBridge.ACTION_SPATIAL_REASSERT)
-                            .setPackage(APP_PACKAGE),
-                    null, reassertOptions.toBundle());
             if (rateTask[0] != null) host.handler.removeCallbacks(rateTask[0]);
             host.handler.postDelayed(rateTask[0], 1000);
         });
@@ -824,7 +855,8 @@ public final class L2hcFeature implements CodecFeature {
                 }
                 if (L2hcSettingsQualityBridge.ACTION_KBPS_SET.equals(action)) {
                     int kbps = intent.getIntExtra(L2hcSettingsQualityBridge.EXTRA_KBPS, 0);
-                    setQualityMode(ctx, modeForKbps(kbps), prefs);
+                    // 直接按 kbps 下发，不再经「显示表 -> mode 索引」间接映射。
+                    applyKbps(ctx, kbps, prefs);
                     return;
                 }
                 if (L2hcSettingsQualityBridge.ACTION_QUERY.equals(action)) {

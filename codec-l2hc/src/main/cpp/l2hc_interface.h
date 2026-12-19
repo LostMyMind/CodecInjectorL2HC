@@ -19,6 +19,14 @@ const port::EncoderInterface* bind(const port::StackApi& stack);
 // 960/640/320/192 阶梯降档），1/2/3/4 固定 960/640/320/192 kbps。
 // 对正在播放的流立即生效，下次编码器初始化也生效。
 void set_quality_mode(uint32_t mode);
+// 独立 App 直接按 kbps 指定固定码率（0=恢复自适应/档位表驱动）。
+// 不再经「显示档位表 -> mode 索引」间接映射：显示表只在 init() 里构建，
+// 未起流或重连窗口内表为空时，按 mode 映射会把 640/960 误落到 0（自适应=320），
+// 表现就是「选任何档都锁死 320」。显式目标码率是独立于显示表的权威值，
+// init() 和热切换都优先使用它，跨重连/进程重启保持。
+void set_target_kbps(uint32_t kbps);
+// 当前显式目标码率（0=未指定，走自适应/档位表）。
+uint32_t target_bitrate_kbps();
 // 当前码率（bps），由 codec table 上报。
 int32_t current_bitrate_bps();
 

@@ -14,6 +14,20 @@ Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeSetQualityMode(JNIE
     port::info("l2hc_quality_mode", mode, 0);
 }
 
+// 独立 App 直接按 kbps 指定固定码率（0=自适应）。绕开显示表 mode 索引，
+// 选 640 就一定是 640，不受显示表是否构建/顺序影响。
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT void JNICALL
+Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeSetTargetKbps(JNIEnv*, jclass,
+                                                                          jint kbps) {
+    l2hc::set_target_kbps(kbps > 0 ? static_cast<uint32_t>(kbps) : 0u);
+    port::info("l2hc_target_kbps_applied", kbps, 0);
+}
+
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jint JNICALL
+Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeTargetKbps(JNIEnv*, jclass) {
+    return static_cast<jint>(l2hc::target_bitrate_kbps());
+}
+
 // 华为原版空间音效开关：0=不介入 1=透传（禁本模块 Dolby）2=透传+起流重发命令帧。
 extern "C" __attribute__((visibility("default"), used)) JNIEXPORT void JNICALL
 Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeSetSpatialMode(JNIEnv*, jclass,
@@ -65,7 +79,10 @@ Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeBitrateLadder(JNIEn
 // role 见 l2hc_interface.h 的 DisplayRole；kbps 是该档真实码率。
 extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jintArray JNICALL
 Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeDisplayEntries(JNIEnv* env, jclass) {
-    uint32_t pairs[16];
+    // 每项 2 个 uint32（role, kbps），容量 16 项 => 需要 32 个 uint32。
+    // 原来只开了 pairs[16]，当显示表条目数达到 9 项（满掩码 8 档 + 自适应）
+    // 时会写越界踩栈，直接破坏返回的数组甚至崩掉蓝牙进程。
+    uint32_t pairs[32];
     const size_t n = l2hc::display_entries_snapshot(pairs, 16);
     jintArray out = env->NewIntArray(static_cast<jsize>(n * 2));
     if (!out) return nullptr;

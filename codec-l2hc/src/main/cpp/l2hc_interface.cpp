@@ -180,6 +180,10 @@ uint32_t catchup_frames;    // 诊断：在补帧 tick 里发出的帧数
 uint32_t skipped_frames;
 bool faulted;               // 仅用于真正的接口契约破坏（read_pcm 返回超额）
 uint32_t quality_mode = 0;  // 原子：由控制线程写
+// 独立 App 直接按 kbps 指定的固定码率（0=未指定，走档位表/自适应）。
+// 这是独立于显示表的权威值：显示表只在 init() 构建，若按「kbps -> mode 索引」
+// 间接控制，表为空/未刷新时 mode 会被算成 0，直接退回自适应(320)。
+uint32_t target_kbps = 0;   // 原子
 // 自适应码率状态（仅档位 0）。active_bitrate 是编码器实际运行的速率，
 // 也是 current_bitrate_bps() 上报的值。
 uint32_t active_bitrate = kFallbackBitrate;  // 原子
@@ -347,7 +351,12 @@ void init(const port::PeerParams* peer, void* codec, Read read, Enqueue write) {
     // 码率阶梯由协商到的掩码生成；显示表 = 声明档位 + 未声明的固定档(超频)。
     build_ladder(codec_bitrate_mask(codec));
     build_display();
-    const uint32_t bitrate = bitrate_for_mode(__atomic_load_n(&quality_mode, __ATOMIC_RELAXED));
+    // 显式目标码率优先于档位表：App 选了 640 就永远是 640，
+    // 不依赖显示表是否已构建、条目顺序如何。
+    const uint32_t target = __atomic_load_n(&target_kbps, __ATOMIC_RELAXED);
+    const uint32_t bitrate = target
+            ? target
+            : bitrate_for_mode(__atomic_load_n(&quality_mode, __ATOMIC_RELAXED));
     if (!vendor_configure(sample_rate, static_cast<int>(kBits), static_cast<int>(kChannels),
                           static_cast<int>(frame_samples), static_cast<int>(bitrate))) {
         cleanup();
@@ -481,6 +490,8 @@ void set_quality_mode(uint32_t mode) {
     // 显示表条目数可变（声明档 + 超频档），上限由容量约束；越界回自适应。
     const uint32_t safe = mode < kDisplayCapacity ? mode : 0U;
     __atomic_store_n(&quality_mode, safe, __ATOMIC_RELAXED);
+    // 开发者选项的档位是「按表驱动」：清掉 App 的显式目标码率，避免覆盖用户这次选择。
+    __atomic_store_n(&target_kbps, 0u, __ATOMIC_RELAXED);
     // 当流正在播放时，开发者选项的改动应当无需重连就能听到。
     // 重置自适应状态并立即应用新的基准速率；下次会话 init() 也会重新应用。
     //
@@ -493,6 +504,34 @@ void set_quality_mode(uint32_t mode) {
     guard_last_eval = 0;
     guard_last_fail = packets.enqueue_fail();
     if (vendor_ready()) apply_bitrate(bitrate_for_mode(safe));
+}
+
+uint32_t target_bitrate_kbps() {
+    return __atomic_load_n(&target_kbps, __ATOMIC_RELAXED);
+}
+
+void set_target_kbps(uint32_t kbps) {
+    const uint32_t target = kbps;
+    __atomic_store_n(&target_kbps, target, __ATOMIC_RELAXED);
+    // 把档位表里的对应项同步成 quality_mode：固定档位必须非 0，
+    // 否则 abr_evaluate()（只看 quality_mode==0）会把固定 640 当自适应降速。
+    uint32_t mode = 0;
+    if (target) {
+        mode = 1;  // 兜底：非 0 即固定档
+        for (uint32_t i = 1; i < g_display_size; ++i) {
+            if (g_display[i][1] == target) { mode = i; break; }
+        }
+    }
+    __atomic_store_n(&quality_mode, mode, __ATOMIC_RELAXED);
+    ladder_index = 0;
+    abr_clean_ticks = 0;
+    abr_last_down = 0;
+    abr_last_eval = 0;
+    guard_tripped = false;
+    guard_last_eval = 0;
+    guard_last_fail = packets.enqueue_fail();
+    if (vendor_ready()) apply_bitrate(target ? target : bitrate_for_mode(mode));
+    info("l2hc_target_kbps", static_cast<int>(target), static_cast<int>(mode));
 }
 
 int32_t current_bitrate_bps() {
