@@ -34,6 +34,8 @@ final class L2hcSettingsQualityBridge {
     static final String EXTRA_KBPS = "kbps";
     // 蓝牙进程发来的显示档位表：扁平 [role, kbps, role, kbps, ...]。
     static final String EXTRA_LADDER = "ladder";
+    // 编码器实际在跑的码率（kbps，0=还没起流）。界面用它区分「已请求」和「已生效」。
+    static final String EXTRA_ACTUAL_KBPS = "actual_kbps";
     // 华为原版空间音效开关：0=关（系统默认 Dolby），1=开（透传给耳机端渲染）。
     static final String ACTION_SPATIAL_SET =
             "io.github.wxxsfxyzm.codecinjector.action.L2HC_SPATIAL_SET";

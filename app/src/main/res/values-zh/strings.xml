@@ -3,16 +3,30 @@
     <string name="app_name">CodecInjector</string>
     <string name="app_subtitle">L2HC 码率与华为空间音效控制</string>
     <string name="module_description">为 HyperOS 4 带来 Galaxy Buds 的 SSC、AirPods 的 AAC-ELD 与华为耳机的 L2HC 2.0，支持杜比空间音频与头部追踪。</string>
+
+    <string name="card_status">实时状态</string>
+    <string name="device_unknown">未检测到已配对的华为耳机</string>
+    <string name="label_requested">请求码率</string>
+    <string name="label_actual">编码器实际码率</string>
+    <string name="label_ladder">耳机声明档位</string>
+    <string name="value_waiting">—</string>
     <string name="status_initial">状态：等待蓝牙进程…</string>
-    <string name="bitrate_header">L2HC 播放码率（24-bit / 96 kHz）</string>
+
+    <string name="bitrate_header">L2HC 播放码率</string>
+    <string name="bitrate_hint">24-bit / 96 kHz · 实时作用于编码器</string>
     <string name="bitrate_adaptive">自适应</string>
     <string name="bitrate_320">320 kbps</string>
     <string name="bitrate_640">640 kbps</string>
     <string name="bitrate_960">960 kbps</string>
+    <string name="bitrate_note">640 / 960 属于超频档：若耳机只声明 320，码流可能被拒或变静音。请以「实际码率」为准。</string>
+
     <string name="spatial_header">华为原版空间音效</string>
-    <string name="spatial_hint">华为耳机用自身六轴 IMU 在耳机端渲染并做头部追踪。需要蓝牙权限与已配对的华为耳机。</string>
+    <string name="spatial_hint">经 SPP 写入 2BB4 / feature 18，随后回读耳机状态确认。只有支持「独立空间音频」的机型，在非华为手机上才可能听到头随动效果。</string>
     <string name="spatial_off">关闭</string>
     <string name="spatial_head">头部跟踪</string>
     <string name="spatial_fixed">固定</string>
-    <string name="footer">码率经蓝牙进程作用于 L2HC 编码器；空间音效通过 SPP 直发耳机。需启用 LSPosed 模块。</string>
+    <string name="spatial_unknown">尚未读取耳机状态 — 点「读取耳机状态」查询</string>
+    <string name="spatial_refresh">读取耳机状态</string>
+
+    <string name="footer">码率由蓝牙进程作用于 L2HC 编码器；空间音效经 SPP 写入并回读确认。需启用 LSPosed 模块。</string>
 </resources>

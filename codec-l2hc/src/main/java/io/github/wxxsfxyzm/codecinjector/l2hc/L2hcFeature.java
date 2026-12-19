@@ -514,13 +514,17 @@ public final class L2hcFeature implements CodecFeature {
         BroadcastOptions options = BroadcastOptions.makeBasic();
         options.setShareIdentityEnabled(true);
         int[] ladder = L2hcNative.nativeDisplayEntries();
+        // 实际生效码率与请求档位分开上报：选了 960 但 vendor 拒绝配置时，
+        // 界面必须如实显示仍在 320，而不是假装「已生效」。
+        int actualKbps = L2hcNative.nativeActiveBitrateKbps();
         // 显式发给两个包（Settings 开发者选项 + 独立 App），不用隐式广播，
         // 免得被后台广播限制或同名 action 的第三方 receiver 误收。
         for (String target : new String[] {PortRuntime.SETTINGS, APP_PACKAGE}) {
             Intent state = new Intent(L2hcSettingsQualityBridge.ACTION_STATE)
                     .setPackage(target)
                     .putExtra(L2hcSettingsQualityBridge.EXTRA_MODE, qualityMode)
-                    .putExtra(L2hcSettingsQualityBridge.EXTRA_LADDER, ladder);
+                    .putExtra(L2hcSettingsQualityBridge.EXTRA_LADDER, ladder)
+                    .putExtra(L2hcSettingsQualityBridge.EXTRA_ACTUAL_KBPS, actualKbps);
             context.sendBroadcast(state, null, options.toBundle());
             Intent spatial = new Intent(L2hcSettingsQualityBridge.ACTION_SPATIAL_STATE)
                     .setPackage(target)
