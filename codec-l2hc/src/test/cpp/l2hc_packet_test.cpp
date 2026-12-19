@@ -118,7 +118,9 @@ int main() {
     assert(p5.last_packet_count() == 1);
     p5.commit();  // pending_samples_ 已清零：时间戳不再重复推进
     assert(p5.emit(frame, 4, 5760, 960));
-    assert(sink5.last_timestamp == 960);  // 丢弃的那一帧同样占了一个 10 ms 时间槽
+    // 第一帧 commit 后时钟=960，skip 再推进 960 -> 下一帧时间戳 1920：
+    // 丢弃的那一帧同样占了一个 10 ms 时间槽。
+    assert(sink5.last_timestamp == 1920);
     assert(sink5.enqueue_calls == 2);
     p5.reset();
     assert(p5.skipped() == 0);
