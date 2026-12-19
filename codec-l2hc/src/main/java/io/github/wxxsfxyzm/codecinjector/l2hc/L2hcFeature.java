@@ -42,6 +42,10 @@ public final class L2hcFeature implements CodecFeature {
     // 详见 docs/respect-peer-codec-decision.md §5.13。
     private static final boolean kRateSwitchReconnectOn = false;
     private static final String TAG = "CodecInjector";
+    // 独立 App 的包名。App 通过广播控制码率/空间音效（不改 native 接口），
+    // 因此蓝牙进程的广播 receiver 必须把它和 Settings 一起放进鉴权白名单。
+    // getSentFromPackage() 来自 Binder 身份，包名无法伪造，放行是安全的。
+    private static final String APP_PACKAGE = "io.github.wxxsfxyzm.codecinjector";
     private static volatile int qualityMode;
     private static volatile int spatialMode;
     // 蓝牙进程内共享的 Prefs：码率与采样率偏好都从它恢复，也由它写回。
@@ -482,6 +486,21 @@ public final class L2hcFeature implements CodecFeature {
         return candidate >= 0 && candidate <= max ? candidate : 0;
     }
 
+    /**
+     * 目标 kbps → 显示表 mode 索引。显示表是 [role, kbps] 对，第 0 项恒为自适应；
+     * 从索引 1 起找 kbps 完全相等的档位。找不到（该档还没进表/起流）返回 0=自适应，
+     * 永不越界。独立 App 用它把「320/640/960」翻译成 setQualityMode 的档位。
+     */
+    private static int modeForKbps(int kbps) {
+        if (kbps <= 0) return 0;
+        int[] pairs = L2hcNative.nativeDisplayEntries();
+        if (pairs == null) return 0;
+        for (int i = 1; i + 1 < pairs.length; i += 2) {
+            if (pairs[i] == kbps) return i / 2;
+        }
+        return 0;
+    }
+
     private static void setQualityMode(Context context, int mode, SharedPreferences prefs) {
         qualityMode = clampMode(mode);
         L2hcNative.nativeSetQualityMode(qualityMode);
@@ -490,21 +509,24 @@ public final class L2hcFeature implements CodecFeature {
         broadcastState(context);
     }
 
-    /** 把当前档位 + 显示档位表（role/kbps 对）发给 Settings，供开发者选项渲染。 */
+    /** 把当前档位 + 显示档位表（role/kbps 对）发给 Settings 与独立 App，供两处 UI 回显。 */
     private static void broadcastState(Context context) {
         BroadcastOptions options = BroadcastOptions.makeBasic();
         options.setShareIdentityEnabled(true);
-        Intent state = new Intent(L2hcSettingsQualityBridge.ACTION_STATE)
-                .setPackage(PortRuntime.SETTINGS)
-                .putExtra(L2hcSettingsQualityBridge.EXTRA_MODE, qualityMode)
-                .putExtra(L2hcSettingsQualityBridge.EXTRA_LADDER,
-                          L2hcNative.nativeDisplayEntries());
-        context.sendBroadcast(state, null, options.toBundle());
-        // 空间音效开关的当前状态单独发一份，Settings 侧据此回显开关。
-        Intent spatial = new Intent(L2hcSettingsQualityBridge.ACTION_SPATIAL_STATE)
-                .setPackage(PortRuntime.SETTINGS)
-                .putExtra(L2hcSettingsQualityBridge.EXTRA_SPATIAL, spatialMode);
-        context.sendBroadcast(spatial, null, options.toBundle());
+        int[] ladder = L2hcNative.nativeDisplayEntries();
+        // 显式发给两个包（Settings 开发者选项 + 独立 App），不用隐式广播，
+        // 免得被后台广播限制或同名 action 的第三方 receiver 误收。
+        for (String target : new String[] {PortRuntime.SETTINGS, APP_PACKAGE}) {
+            Intent state = new Intent(L2hcSettingsQualityBridge.ACTION_STATE)
+                    .setPackage(target)
+                    .putExtra(L2hcSettingsQualityBridge.EXTRA_MODE, qualityMode)
+                    .putExtra(L2hcSettingsQualityBridge.EXTRA_LADDER, ladder);
+            context.sendBroadcast(state, null, options.toBundle());
+            Intent spatial = new Intent(L2hcSettingsQualityBridge.ACTION_SPATIAL_STATE)
+                    .setPackage(target)
+                    .putExtra(L2hcSettingsQualityBridge.EXTRA_SPATIAL, spatialMode);
+            context.sendBroadcast(spatial, null, options.toBundle());
+        }
     }
 
     /** 应用空间音效模式：写到 native（即时生效+持久化）并广播回 Settings 回显。 */
@@ -736,13 +758,16 @@ public final class L2hcFeature implements CodecFeature {
 
         IntentFilter filter = new IntentFilter();
         filter.addAction(L2hcSettingsQualityBridge.ACTION_SET);
+        filter.addAction(L2hcSettingsQualityBridge.ACTION_KBPS_SET);
         filter.addAction(L2hcSettingsQualityBridge.ACTION_QUERY);
         filter.addAction(L2hcSettingsQualityBridge.ACTION_SPATIAL_SET);
         filter.addAction(L2hcSettingsQualityBridge.ACTION_SPATIAL_QUERY);
         host.context.registerReceiver(new BroadcastReceiver() {
             @Override public void onReceive(Context ctx, Intent intent) {
-                if (!PortRuntime.SETTINGS.equals(getSentFromPackage())) {
-                    log("stage=l2hc_quality rejected_sender=" + getSentFromPackage());
+                // Settings（开发者选项）和独立 App 都可控制；其余拒绝。
+                String sender = getSentFromPackage();
+                if (!PortRuntime.SETTINGS.equals(sender) && !APP_PACKAGE.equals(sender)) {
+                    log("stage=l2hc_control rejected_sender=" + sender);
                     return;
                 }
                 String action = intent.getAction();
@@ -753,6 +778,11 @@ public final class L2hcFeature implements CodecFeature {
                 }
                 if (L2hcSettingsQualityBridge.ACTION_SPATIAL_QUERY.equals(action)) {
                     broadcastState(ctx);  // 回发当前空间状态供 Settings 回显
+                    return;
+                }
+                if (L2hcSettingsQualityBridge.ACTION_KBPS_SET.equals(action)) {
+                    int kbps = intent.getIntExtra(L2hcSettingsQualityBridge.EXTRA_KBPS, 0);
+                    setQualityMode(ctx, modeForKbps(kbps), prefs);
                     return;
                 }
                 int mode = L2hcSettingsQualityBridge.ACTION_SET.equals(action)

@@ -42,21 +42,30 @@
 - **能力上限与高于耳机声明的档位。** L2HC 2.0 本身定义了 8 档码率阶梯（960/640/528/320/256/192/144/96 kbps），640 与 960 都是其中的标准档位，并非对 L2HC 编解码器超频。FreeClip 2 的 CIE 仅声明 320/192/144 kbps（掩码 `0x0160`）与 24-bit 位深，从未声明 640 或 960，因此选择这两档是让**耳机**跑在自身声明的能力之上；实测可稳定运行，但不保证在其他耳机上同样可用。早期实现约 32 帧后 ABORT，是因 CIE 通告了耳机从未声明的采样率/码率组合（`0x0F70`），并非码率本身；96 kHz 与 960 kbps 现已验证稳定。此外据相关测评，FreeClip 2 在鸿蒙 NEXT 上还可达到 1500 kbps 的更高码率，但那一档需要耳机侧能力协商、厂商 property、UHD 配置与控制器固件支持，本机无法仅靠主机端实现。追求稳妥可选 320 kbps 或自适应档。
 - **24-bit / 96 kHz 高码率稳定性加固。** 针对 640/960 kbps：编码帧缓冲从 1400 B 扩到 2048 B；单个 ACL 分片发送失败会重试 2 次，且只有整帧成功才推进 RTP 时间戳；固定高档位遇到持续 ACL 拥塞时一次性降到声明档位的最高档（本次会话不再回升）；vendor 编码器配置后会读回参数核对，拒绝"显示 960、实际仍跑旧码率"。这些改动都只作用于 L2HC，不影响 SSC/AAC-ELD。详见 `docs/l2hc-96k-huawei-spatial-plan.md`。
 
-### 华为原版空间音效（耳机端渲染）
+### 华为原版空间音效与头部追踪（耳机端渲染）
 
 华为空间音频有两类：**高清空间音频**在华为手机端渲染，依赖 HarmonyOS 4+ 与闭源引擎，本机无法移植；**独立空间音频 / Unlimited spatial audio** 由耳机自己渲染，任何 Android/iOS 手机都能用，并带耳机六轴头部跟踪——本项目接入的是后者。
 
-由于 L2HC 路径本来就不经过模块的 Dolby 阶段，耳机端渲染不会被二次处理。若想让模块**重发**你在「华为智慧音频」App 里开启空间音频时抓到的那条 Hiecho 命令帧，可以（root 后）设置：
+**头部追踪是这套命令的一个模式，不是独立功能。** 华为耳机的空间音效与头部追踪其实是同一个开关的三态，由耳机端 IMU 解算姿态、耳机端渲染，手机只下发一个命令。社区（HuaweiPods / OpenFreebuds）已逆向出这条走 RFCOMM/SPP 的私有协议：`2BB4` 命令、feature `18`、field `2`，取值 `0=关闭 / 1=头部跟踪 / 2=固定`。
+
+#### 独立 App（推荐，无需进开发者选项）
+
+安装后桌面会出现 **CodecInjector** 图标，一个页面即可完成全部切换：
+
+- **码率**：`自适应 / 320 / 640 / 960 kbps`，经广播交给蓝牙进程作用于 L2HC 编码器；
+- **华为原版空间音效**：`关闭 / 头部跟踪 / 固定`，App 直连已配对耳机的 SPP 下发 `2BB4` 命令，同时通知 native 让路（关闭本模块 Dolby）。
+
+需要授予「蓝牙连接」权限并保持 LSPosed 模块启用。选择会写入本地偏好，重开即恢复。命令帧是本项目按公开协议自行构造的（CRC-16/XMODEM），`app/src/test/` 里有字节级回归测试；不同机型/固件若字段名不同，需按真机抓包调整 `HuaweiSpatial.java` 里的 `FEATURE/FIELD` 常量。
+
+#### 开发者选项（保留）
+
+两处设置保持同步。开发者选项里仍保留「播放质量」和「华为原版空间音效」下拉；native 侧 `persist.codecinjector.l2hc.spatial.mode` 属性仍可用：
 
 ```sh
-adb shell setprop persist.codecinjector.l2hc.spatial.mode 2
-adb shell setprop persist.codecinjector.l2hc.spatial.frame 3F0A01...   # 你抓到的完整请求帧 hex，0x3F 开头
-adb shell setprop persist.codecinjector.l2hc.spatial.mode 1           # 只想透传、不发命令时用 1
+adb shell setprop persist.codecinjector.l2hc.spatial.mode 1   # 强制关闭模块 Dolby、原样透传
 ```
 
-`mode=0`（默认）完全不介入；`mode=1` 强制关闭模块 Dolby、原样透传；`mode=2` 在每次 L2HC 会话起流后重发命令帧。命令字节**不会**被硬编码——公开资料（HyperEars / OpenFreebuds）只逆向了电量与 ANC，空间音频开关尚未建模。抓包方法见方案文档 §2.4。没有抓到帧时只能用 `mode=1` 透传。
-
-注意：使用耳机端空间音效时**不要**同时启用 `spatializer-zn` + HyperOS 的 Dolby 音效，否则手机端和耳机端会各渲染一次（双重处理）。这是两种互斥的空间音效方案，不是叠加关系。
+注意：使用耳机端空间音效时**不要**同时启用 `spatializer-zn` + HyperOS 的 Dolby 音效，否则手机端和耳机端会各渲染一次（双重处理）。这是两种互斥的空间音效方案，不是叠加关系。真机支持情况请以你的耳机型号为准（FreeClip 2 / FreeBuds 7i / Pro 5 等支持独立空间音频的型号可用）。
 
 ### 空间音频与头部追踪
 

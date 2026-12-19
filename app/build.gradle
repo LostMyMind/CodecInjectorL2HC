@@ -88,4 +88,5 @@ dependencies {
     compileOnly "io.github.libxposed:api:102.0.0"
     // Hidden framework API stubs, so that R8 knows them as library classes (not packaged).
     compileOnly project(":hidden-api")
+    testImplementation "junit:junit:4.13.2"
 }

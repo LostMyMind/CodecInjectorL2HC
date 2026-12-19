@@ -1,4 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="app_name">CodecInjector</string>
+    <string name="app_subtitle">L2HC bitrate &amp; Huawei spatial audio control</string>
     <string name="module_description">SSC for Galaxy Buds, AAC-ELD for AirPods and L2HC 2.0 for Huawei earbuds on HyperOS 4, with Dolby spatial audio and head tracking.</string>
+    <string name="status_initial">Status: waiting for the Bluetooth process…</string>
+    <string name="bitrate_header">L2HC playback bitrate (24-bit / 96 kHz)</string>
+    <string name="bitrate_adaptive">Adaptive</string>
+    <string name="bitrate_320">320 kbps</string>
+    <string name="bitrate_640">640 kbps</string>
+    <string name="bitrate_960">960 kbps</string>
+    <string name="spatial_header">Huawei original spatial audio</string>
+    <string name="spatial_hint">Huawei earbuds render on-device with their own six-axis head tracking. Requires Bluetooth permission and a paired Huawei headset.</string>
+    <string name="spatial_off">Off</string>
+    <string name="spatial_head">Head tracking</string>
+    <string name="spatial_fixed">Fixed</string>
+    <string name="footer">Bitrate is applied to the L2HC encoder via the Bluetooth process. Spatial audio is sent directly to the earbuds over SPP. Requires the LSPosed module to be enabled.</string>
 </resources>

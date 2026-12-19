@@ -27,6 +27,11 @@ final class L2hcSettingsQualityBridge {
     static final String ACTION_QUERY = "io.github.wxxsfxyzm.codecinjector.action.L2HC_QUALITY_QUERY";
     static final String ACTION_STATE = "io.github.wxxsfxyzm.codecinjector.action.L2HC_QUALITY_STATE";
     static final String EXTRA_MODE = "mode";
+    // 独立 App 用目标 kbps 选码率（320/640/960），由蓝牙进程查显示表映射成 mode，
+    // App 不必解析动态 ladder。0 = 自适应。
+    static final String ACTION_KBPS_SET =
+            "io.github.wxxsfxyzm.codecinjector.action.L2HC_KBPS_SET";
+    static final String EXTRA_KBPS = "kbps";
     // 蓝牙进程发来的显示档位表：扁平 [role, kbps, role, kbps, ...]。
     static final String EXTRA_LADDER = "ladder";
     // 华为原版空间音效开关：0=关（系统默认 Dolby），1=开（透传给耳机端渲染）。
