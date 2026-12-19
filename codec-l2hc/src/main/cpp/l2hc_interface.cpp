@@ -226,7 +226,9 @@ void apply_bitrate(uint32_t kbps) {
                                static_cast<int>(kbps))
             : true;
     if (ok) __atomic_store_n(&active_bitrate, kbps, __ATOMIC_RELAXED);
-    info("l2hc_bitrate", static_cast<int>(kbps), static_cast<int>(ladder_index));
+    // 诊断：a=请求码率, b=vendor so 内部读回码率（0=无读回）。两者不同不影响生效，
+    // 但可用于确认 so 是否真的按高码率工作（华为 so 常回报量化后的值）。
+    info("l2hc_bitrate", static_cast<int>(kbps), vendor_readback_bitrate());
 }
 
 // 自适应模式（0）：ACL 写路径拥塞时沿阶梯降档，长时间干净才升一档。
@@ -506,6 +508,10 @@ uint32_t bitrate_for_display_mode(uint32_t mode) {
 
 uint32_t active_bitrate_kbps() {
     return __atomic_load_n(&active_bitrate, __ATOMIC_RELAXED);
+}
+
+uint32_t active_readback_bitrate() {
+    return static_cast<uint32_t>(vendor_readback_bitrate());
 }
 
 // 距最近一帧输出的毫秒数；从未出帧返回 0xffffffff。

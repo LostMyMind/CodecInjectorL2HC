@@ -27,6 +27,9 @@ int32_t current_bitrate_bps();
 size_t bitrate_ladder_snapshot(uint16_t* out, size_t capacity);
 // 当前自适应实际码率（kbps）。
 uint32_t active_bitrate_kbps();
+// 编码器 so 最近一次 GetParam 读回的码率（kbps，0=无读回）。
+// 与 active_bitrate_kbps() 一起显示，可判断 so 是否真的接受了高码率。
+uint32_t active_readback_bitrate();
 // 距最近一帧输出的毫秒数；从未出帧返回 0xffffffff。
 // 用于判断采样率切换后 reconfig 是否让音频恢复（帧持续输出）。
 uint32_t ms_since_last_frame();

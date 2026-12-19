@@ -517,6 +517,14 @@ public final class L2hcFeature implements CodecFeature {
         // 实际生效码率与请求档位分开上报：选了 960 但 vendor 拒绝配置时，
         // 界面必须如实显示仍在 320，而不是假装「已生效」。
         int actualKbps = L2hcNative.nativeActiveBitrateKbps();
+        // so 内部读回码率：诊断 so 是否真的接受了高码率。包在 try 里，
+        // 老版 native 库没有这个符号时抛 UnsatisfiedLinkError，不影响主状态回发。
+        int readbackKbps;
+        try {
+            readbackKbps = L2hcNative.nativeReadbackBitrateKbps();
+        } catch (Throwable ignored) {
+            readbackKbps = 0;
+        }
         // 距上一帧的毫秒数：让界面能区分「已配置码率但没在播放」与「正在以该码率出帧」。
         // 单看码率数字无法判断是否在推流，用户明确需要这个信号。
         int lastFrameMs;
@@ -533,6 +541,7 @@ public final class L2hcFeature implements CodecFeature {
                     .putExtra(L2hcSettingsQualityBridge.EXTRA_MODE, qualityMode)
                     .putExtra(L2hcSettingsQualityBridge.EXTRA_LADDER, ladder)
                     .putExtra(L2hcSettingsQualityBridge.EXTRA_ACTUAL_KBPS, actualKbps)
+                    .putExtra(L2hcSettingsQualityBridge.EXTRA_READBACK_KBPS, readbackKbps)
                     .putExtra(L2hcSettingsQualityBridge.EXTRA_LAST_FRAME_MS, lastFrameMs);
             context.sendBroadcast(state, null, options.toBundle());
             Intent spatial = new Intent(L2hcSettingsQualityBridge.ACTION_SPATIAL_STATE)

@@ -35,11 +35,17 @@ using Apply = int (*)(void*, void*);
 constexpr bool kVendorValidationOn = false;
 
 // 2026-12-18：配置写后读回。宽松符号模式下缺符号用桩、SetParam 失败可能被吞，
-// 96k + 640/960 这种组合一旦被库拒绝，编码器其实还跑在旧参数上，
-// 线上就出现「显示 960 实际 320」或干脆无声。读回不一致即拒绝起流，
-// 让上层走 cleanup 优雅跳过，而不是半吊子出声。
-// false = 回到基线（set_param 成功即认为生效）。
-constexpr bool kVendorConfigReadback = true;
+// 96k + 640/960 这种组合一旦被库拒绝，编码器其实还跑在旧参数上。
+// 2026-12-19 真机修正：读回校验不能"拒绝"配置——华为 so 的 GetParam 回报的
+// bitrate 是内部量化后的值（如请求 960 读到 720/640），并不等于 SetParam 写入值，
+// 但编码器确实已按新码率工作。旧的"读回不一致即返回 false"会让 apply_bitrate()
+// 不更新 active_bitrate，界面永远停在初值 320，表现为「选任何档都锁死 320」。
+// 现在改为：读回仅用于诊断（记录到 last_readback_bitrate 并打日志），
+// set_param 成功即认为配置生效。若 SetParam 真的拒绝（非 0）仍返回 false。
+constexpr bool kVendorConfigReadback = false;
+
+// 最近一次 GetParam 读回的 bitrate（诊断用，0=从未读回）。
+int last_readback_bitrate = 0;
 
 // 宽松模式下缺符号时的安全桩：避免空指针调用打挂蓝牙栈。
 // 桩不产出音频数据，等价于该能力静默降级（不会崩，但也不会编码出声）。
@@ -191,6 +197,7 @@ void vendor_close() {
     get_param = nullptr;
     set_param = nullptr;
     apply = nullptr;
+    last_readback_bitrate = 0;
     memset(&current, 0, sizeof(current));
 }
 
@@ -207,17 +214,24 @@ bool vendor_configure(uint32_t rate, int bits, int channels, int frame, int bitr
         info("l2hc_vendor_reject", bitrate, frame);
         return false;
     }
-    // 写后读回：确认库真的接受了这档参数。桩函数（stub_param）不保存状态，
-    // 读回必然不一致——这正是期望：宁可拒绝起流，也不要「codec 已连接但没声」。
-    if (kVendorConfigReadback && get_param) {
+    // 写后读回：仅用于诊断，绝不阻断配置。华为 so 的 GetParam 回报的是内部
+    // 量化后的码率，与 SetParam 写入值常常不等，但编码器已按新参数工作。
+    // 若读回不一致只记录实测值 + 打日志，让上层能显示「请求 vs so 内部值」。
+    if (get_param) {
         VendorParams verify{};
-        if (get_param(state, &verify) != 0 ||
-            verify.rate != params.rate || verify.bits != params.bits ||
-            verify.channels != params.channels || verify.frame != params.frame ||
-            verify.bitrate != params.bitrate) {
-            info("l2hc_vendor_mismatch", bitrate, static_cast<int>(verify.bitrate));
-            return false;
+        if (get_param(state, &verify) == 0) {
+            last_readback_bitrate = static_cast<int>(verify.bitrate);
+            if (kVendorConfigReadback &&
+                (verify.rate != params.rate || verify.bits != params.bits ||
+                 verify.channels != params.channels || verify.frame != params.frame ||
+                 verify.bitrate != params.bitrate)) {
+                info("l2hc_vendor_mismatch", bitrate, static_cast<int>(verify.bitrate));
+                // 严格模式（默认关闭）才拒绝；基线行为是信任 set_param。
+                return false;
+            }
         }
+    } else {
+        last_readback_bitrate = 0;
     }
     current = params;
     info("l2hc_vendor_config", static_cast<int>(rate), bitrate);
@@ -240,5 +254,7 @@ int vendor_encode(const uint8_t* pcm, uint32_t bytes, uint8_t* out, uint32_t cap
 }
 
 bool vendor_ready() { return state && apply; }
+
+int vendor_readback_bitrate() { return last_readback_bitrate; }
 
 }  // namespace l2hc

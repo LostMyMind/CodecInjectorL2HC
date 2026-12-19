@@ -8,6 +8,7 @@
     <string name="device_unknown">No paired Huawei headset detected</string>
     <string name="label_requested">Requested bitrate</string>
     <string name="label_actual">Actual encoder bitrate</string>
+    <string name="label_readback">Codec internal bitrate</string>
     <string name="streaming_unknown">Streaming state unavailable</string>
     <string name="label_ladder">Earbud declared tiers</string>
     <string name="value_waiting">—</string>

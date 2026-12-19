@@ -53,6 +53,14 @@ final class L2hcNative {
     static native int nativeActiveBitrateKbps();
 
     /**
+     * 编码器 so 最近一次 GetParam 读回的码率（kbps，0=无读回）。
+     * 与 nativeActiveBitrateKbps 一起显示：若请求 960 但这里仍是 320，
+     * 说明 so 内部没接受高码率，需要换 so 或改参数；
+     * 若这里也是新值，说明 so 已按请求工作（华为 so 常回报量化值）。
+     */
+    static native int nativeReadbackBitrateKbps();
+
+    /**
      * 距最近一帧实际输出的毫秒数；从未出帧返回一个很大的值。
      * 采样率切换后用它判断 reconfig 是否让音频恢复：帧持续输出则不必物理重连。
      */

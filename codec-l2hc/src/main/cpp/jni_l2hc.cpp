@@ -80,6 +80,12 @@ Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeActiveBitrateKbps(J
     return static_cast<jint>(l2hc::active_bitrate_kbps());
 }
 
+// 编码器 so 最近一次 GetParam 读回的码率（诊断用）。
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jint JNICALL
+Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeReadbackBitrateKbps(JNIEnv*, jclass) {
+    return static_cast<jint>(l2hc::active_readback_bitrate());
+}
+
 // 距最近一帧输出的毫秒数（0xffffffff=从未出帧）。采样率切换后用来判断
 // reconfig 是否让音频恢复；数值持续很小即可跳过物理重连。
 extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jint JNICALL

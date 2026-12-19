@@ -41,6 +41,7 @@ public final class MainActivity extends Activity {
     private static final String EXTRA_MODE = "mode";
     private static final String EXTRA_LADDER = "ladder";
     private static final String EXTRA_ACTUAL_KBPS = "actual_kbps";
+    private static final String EXTRA_READBACK_KBPS = "readback_kbps";
     private static final String EXTRA_LAST_FRAME_MS = "last_frame_ms";
     private static final String EXTRA_SPATIAL = "spatial";
     private static final String BLUETOOTH_PACKAGE = "com.android.bluetooth";
@@ -63,6 +64,7 @@ public final class MainActivity extends Activity {
     private TextView deviceName;
     private TextView requestedBitrate;
     private TextView actualBitrate;
+    private TextView readbackBitrate;
     private TextView streamingState;
     private TextView ladderView;
     private TextView status;
@@ -74,8 +76,12 @@ public final class MainActivity extends Activity {
     private int selectedKbps;
     private int selectedSpatial;
     private int actualKbps;
+    private int readbackKbps;
     private int lastFrameMs = Integer.MAX_VALUE;
     private boolean stateReceived;
+    // 用户在本次 Activity 生命周期内是否主动点过码率。点过之后就不再让
+    // 状态回传覆盖选择——否则蓝牙进程的旧 mode 会把刚选的 640/960 显示覆盖成 320。
+    private boolean userPickedBitrate;
     private int[] ladder = new int[0];
     private BluetoothDevice headset;
     private BroadcastReceiver receiver;
@@ -92,6 +98,7 @@ public final class MainActivity extends Activity {
         deviceName = findViewById(R.id.device_name);
         requestedBitrate = findViewById(R.id.requested_bitrate);
         actualBitrate = findViewById(R.id.actual_bitrate);
+        readbackBitrate = findViewById(R.id.readback_bitrate);
         streamingState = findViewById(R.id.streaming_state);
         ladderView = findViewById(R.id.ladder);
         status = findViewById(R.id.status);
@@ -135,6 +142,7 @@ public final class MainActivity extends Activity {
 
     private void setBitrate(int kbps) {
         selectedKbps = kbps;
+        userPickedBitrate = true;
         prefs.edit().putInt(PREF_KBPS, kbps).apply();
         render();
         sendToBluetooth(new Intent(ACTION_KBPS_SET).putExtra(EXTRA_KBPS, kbps));
@@ -231,6 +239,19 @@ public final class MainActivity extends Activity {
         }
         actualBitrate.setText(actualKbps > 0 ? actualKbps + " kbps" : "0 kbps");
         actualBitrate.setTextColor(0xFF64B5FF);
+
+        // so 内部读回码率：与请求/实际并列，直接看出 so 有没有接受高码率。
+        if (readbackKbps > 0) {
+            readbackBitrate.setText(readbackKbps + " kbps");
+            if (selectedKbps > 0 && readbackKbps < selectedKbps) {
+                readbackBitrate.setTextColor(0xFFFF8A65);
+            } else {
+                readbackBitrate.setTextColor(0xFFB8C2D2);
+            }
+        } else {
+            readbackBitrate.setText("无读回");
+            readbackBitrate.setTextColor(0xFF8B96A8);
+        }
 
         if (lastFrameMs == Integer.MAX_VALUE) {
             streamingState.setText("尚未出帧 — 编码器已连接但没有音频帧输出（未开始播放？）");
@@ -330,13 +351,20 @@ public final class MainActivity extends Activity {
                     int[] received = intent.getIntArrayExtra(EXTRA_LADDER);
                     if (received != null) ladder = received;
                     actualKbps = intent.getIntExtra(EXTRA_ACTUAL_KBPS, 0);
+                    readbackKbps = intent.getIntExtra(EXTRA_READBACK_KBPS, 0);
                     lastFrameMs = intent.getIntExtra(EXTRA_LAST_FRAME_MS, Integer.MAX_VALUE);
                     stateReceived = true;
-                    int mode = intent.getIntExtra(EXTRA_MODE, 0);
-                    int kbps = kbpsAt(ladder, mode);
-                    if (kbps > 0) {
-                        selectedKbps = kbps;
-                        prefs.edit().putInt(PREF_KBPS, kbps).apply();
+                    // 只在用户尚未主动选档时，用蓝牙进程的 mode 初始化回显。
+                    // 一旦用户点过码率，就绝不让这里回写的选择覆盖掉——
+                    // 旧代码每秒轮询都会把 640/960 覆盖回蓝牙进程的 320，
+                    // 这正是「选了没反应、界面锁死 320」的显示层成因。
+                    if (!userPickedBitrate) {
+                        int mode = intent.getIntExtra(EXTRA_MODE, 0);
+                        int kbps = kbpsAt(ladder, mode);
+                        if (kbps > 0) {
+                            selectedKbps = kbps;
+                            prefs.edit().putInt(PREF_KBPS, kbps).apply();
+                        }
                     }
                     render();
                 }

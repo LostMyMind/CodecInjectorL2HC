@@ -36,6 +36,9 @@ final class L2hcSettingsQualityBridge {
     static final String EXTRA_LADDER = "ladder";
     // 编码器实际在跑的码率（kbps，0=还没起流）。界面用它区分「已请求」和「已生效」。
     static final String EXTRA_ACTUAL_KBPS = "actual_kbps";
+    // 编码器 so 内部 GetParam 读回的码率（诊断用，0=无读回）。
+    // 请求/实际/读回三者并列，才能判断 so 到底有没有接受高码率。
+    static final String EXTRA_READBACK_KBPS = "readback_kbps";
     // 距最近一帧实际输出的毫秒数。界面用它判断「是否真的在推流」，
     // 单看码率数字无法区分「已配置但没播放」与「正在以该码率出帧」。
     // 0x7fffffff（INT_MAX）= 从未出帧；0..500 = 正在出帧。
