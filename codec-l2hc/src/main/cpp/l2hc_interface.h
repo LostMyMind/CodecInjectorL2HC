@@ -19,6 +19,14 @@ const port::EncoderInterface* bind(const port::StackApi& stack);
 // 960/640/320/192 阶梯降档），1/2/3/4 固定 960/640/320/192 kbps。
 // 对正在播放的流立即生效，下次编码器初始化也生效。
 void set_quality_mode(uint32_t mode);
+// 独立 App 直接按 kbps 指定固定码率（0=恢复自适应/档位表驱动）。
+// 不再经「显示档位表 -> mode 索引」间接映射：显示表只在 init() 里构建，
+// 未起流或重连窗口内表为空时，按 mode 映射会把 640/960 误落到 0（自适应=320），
+// 表现就是「选任何档都锁死 320」。显式目标码率是独立于显示表的权威值，
+// init() 和热切换都优先使用它，跨重连/进程重启保持。
+void set_target_kbps(uint32_t kbps);
+// 当前显式目标码率（0=未指定，走自适应/档位表）。
+uint32_t target_bitrate_kbps();
 // 当前码率（bps），由 codec table 上报。
 int32_t current_bitrate_bps();
 
@@ -27,9 +35,18 @@ int32_t current_bitrate_bps();
 size_t bitrate_ladder_snapshot(uint16_t* out, size_t capacity);
 // 当前自适应实际码率（kbps）。
 uint32_t active_bitrate_kbps();
+// 编码器 so 最近一次 GetParam 读回的码率（kbps，0=无读回）。
+// 与 active_bitrate_kbps() 一起显示，可判断 so 是否真的接受了高码率。
+uint32_t active_readback_bitrate();
 // 距最近一帧输出的毫秒数；从未出帧返回 0xffffffff。
 // 用于判断采样率切换后 reconfig 是否让音频恢复（帧持续输出）。
 uint32_t ms_since_last_frame();
+// 最近一帧诊断：压缩帧字节数、该帧交给栈的 BT_HDR 数（恒为 1）、
+// 按 stream_mtu 切出的 AVDTP 分片数（每片自带 L2HC payload 头）。
+// 界面用它确认 640/960 是否真的以完整帧发送、分片是否由栈正确切开。
+uint32_t last_frame_bytes();
+uint32_t last_packet_count();
+uint32_t last_fragment_count();
 
 // 开发者选项的显示档位角色。显示表由「耳机声明的档位 + 固定 320/640/960
 // 中未声明的超频档」去重后生成，角色由档位在声明集合里的位置决定。

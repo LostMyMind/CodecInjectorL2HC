@@ -1,4 +1,62 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <string name="app_name">Simple FreeClip2 L2HC</string>
+    <string name="app_subtitle">L2HC bitrate &amp; Huawei spatial audio control</string>
     <string name="module_description">SSC for Galaxy Buds, AAC-ELD for AirPods and L2HC 2.0 for Huawei earbuds on HyperOS 4, with Dolby spatial audio and head tracking.</string>
+
+    <string name="card_status">Live status</string>
+    <string name="device_unknown">No paired Huawei headset detected</string>
+    <string name="label_requested">Requested bitrate</string>
+    <string name="label_actual">Actual encoder bitrate</string>
+    <string name="label_readback">Codec internal bitrate</string>
+    <string name="streaming_unknown">Streaming state unavailable</string>
+    <string name="frame_shape_unknown">Frame shape: waiting for stream</string>
+    <string name="label_ladder">Earbud declared tiers</string>
+    <string name="value_waiting">—</string>
+    <string name="status_initial">Waiting for the Bluetooth process…</string>
+    <string name="audio_recover">Reconnect audio link (recover silence)</string>
+
+    <string name="bitrate_header">L2HC playback bitrate</string>
+    <string name="bitrate_hint">24-bit / 96 kHz · applied to the live encoder</string>
+    <string name="bitrate_adaptive">Adaptive</string>
+    <string name="bitrate_320">320 kbps</string>
+    <string name="bitrate_640">640 kbps</string>
+    <string name="bitrate_960">960 kbps</string>
+    <string name="bitrate_note">640 / 960 are overclock tiers: if the earbud only declares 320, the stream may be rejected or go silent.</string>
+
+    <string name="link_header">Link format &amp; codec (developer options)</string>
+    <string name="link_hint">Codec, sample rate and bit depth — the same entries as the Bluetooth codec settings in developer options. With spatial audio on, the app switches the link to AAC (Huawei earbud-native spatial audio only renders on AAC). Picking a bitrate tier switches back to L2HC and spatial audio falls back to the phone Dolby stage.</string>
+    <string name="link_codec_label">Codec</string>
+    <string name="codec_l2hc">L2HC</string>
+    <string name="codec_aac">AAC</string>
+    <string name="link_rate_label">Sample rate</string>
+    <string name="rate_44100">44.1 kHz</string>
+    <string name="rate_48000">48.0 kHz</string>
+    <string name="rate_88200">88.2 kHz</string>
+    <string name="rate_96000">96.0 kHz</string>
+    <string name="link_bits_label">Bit depth</string>
+    <string name="bits_16">16-bit</string>
+    <string name="bits_24">24-bit</string>
+    <string name="bits_32">32-bit</string>
+    <string name="link_state">Current link: waiting for the Bluetooth process…</string>
+    <string name="bits_fixed_note">L2HC is fixed at 24-bit (the 24-bit entry in developer options); bit depth cannot be changed.</string>
+    <string name="rate_sent_note">Sample rate request sent — renegotiates immediately on L2HC, otherwise applies when L2HC resumes.</string>
+    <string name="codec_sent_note">L2HC requested; if the link is not L2HC it disconnects and reconnects A2DP to rebuild the stream.</string>
+
+    <string name="spatial_header">Spatial audio &amp; head tracking (Huawei native)</string>
+    <string name="spatial_hint">Tapping Head tracking / Fixed switches the link to AAC and writes Huawei\'s native spatial mode 0x18 (1=head tracking, 2=fixed) plus the scene effect 0x18/0x03 to the earbuds: rendering and head tracking run entirely in the earbud firmware and IMU. Picking any bitrate tier switches back to L2HC (320/640/960) and spatial audio falls back to the phone-side Dolby stage, with head pose read from the earbud 43/89 stream over PoseLink. Off resets earbud 0x18 to 0 and returns to L2HC.</string>
+    <string name="spatial_off">Off</string>
+    <string name="spatial_head">Head tracking</string>
+    <string name="spatial_fixed">Fixed</string>
+    <string name="spatial_unknown">Spatial audio is off</string>
+    <string name="spatial_refresh">Read earbud state</string>
+    <string name="spatial_head_motion">Earbud head pose: shown only while Head tracking is on</string>
+    <string name="spatial_engine_unknown">Spatial engine: waiting for link state…</string>
+    <string name="spatial_scene_label">Scene effect (Huawei earbud rendering only)</string>
+    <string name="scene_default">Default</string>
+    <string name="scene_theater">Theatre</string>
+    <string name="scene_cinema">Cinema</string>
+    <string name="scene_concert">Concert hall</string>
+
+    <string name="footer">Bitrate drives the L2HC encoder (320/640/960 need L2HC). Huawei native spatial audio and head tracking render in the earbuds on AAC; on L2HC spatial audio falls back to the phone-side Dolby stage. Requires the LSPosed module.</string>
 </resources>

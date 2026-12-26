@@ -75,6 +75,18 @@ Tested with Galaxy Buds4 Pro, AirPods Pro 3 and Huawei FreeClip 2.
   property, UHD configuration and controller-specific firmware support that this phone does not
   provide — it is not reachable from the host alone. For a conservative setup, choose 320 kbps or the
   adaptive step.
+- **Driver-side flow control for the high bitrates.** With all three tiers encoding and
+  transmitting, 640 kbps still broke up and 960 kbps was unlistenable because of the stack's send
+  queue: `btif_a2dp_source_enqueue_callback` flushes all 28 frames (~300 ms) of `tx_audio_queue`
+  when it would overflow, and at 640/960 the frames are large (813/1213 B, 960 also splits into two
+  AVDTP fragments), so the queue fills whenever retransmission or 2.4 GHz coexistence slows the
+  consumer. The driver now gates on the queue length the stack reports each tick: at 24 frames it
+  drops the current frame (`Packetizer::skip` advances the RTP timestamp so the earbud conceals
+  10 ms instead of the stack flushing 300 ms); at 6 frames it stops sending extra catch-up frames;
+  per-tick catch-up is capped at 2 and `pacing_clock` advances per processed slot (sent or
+  dropped). New telemetry `l2hc_transport` (queue peak / dropped frames), `l2hc_encode_time`
+  (encode cost) and `l2hc_peer_link` (EDR / 3 Mbps / MTU) shows whether the link itself is the
+  ceiling. See `docs/high-bitrate-driver-flow-control.md`.
 
 ### Spatial audio and head tracking
 

@@ -85,7 +85,8 @@ bool timestamp(const uint8_t*, const uint8_t* data, uint32_t* out) {
     return true;
 }
 const CodecPlugin ssc_codec{"SSC", 18, 0x00000001030075ff, 1000000, make_ssc_codec_table, bind_plugin,
-                            is_ssc_codec, valid, capability, get_encoder, header, timestamp};
+                            is_ssc_codec, valid, capability, get_encoder, header, timestamp,
+                            nullptr};  // make_config: 测试插件无需改写配置
 
 int main() {
     const CodecPlugin* codecs[] = {&ssc_codec};

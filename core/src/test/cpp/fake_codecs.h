@@ -47,7 +47,8 @@ bool timestamp(const uint8_t*, const uint8_t*, uint32_t* out) {
 
 template <int N>
 const port::CodecPlugin plugin{"FAKE", 30 + N, 0x1000 + N, 1000000, table<N>, bind,
-                               matches<N>, valid, capability<N>, encoder<N>, header, timestamp<N>};
+                               matches<N>, valid, capability<N>, encoder<N>, header, timestamp<N>,
+                               nullptr};  // make_config: fake codec 无需改写配置
 
 inline void use_both() {
     const port::CodecPlugin* list[] = {&plugin<0>, &plugin<1>};

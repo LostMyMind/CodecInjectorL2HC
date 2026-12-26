@@ -54,5 +54,8 @@ bool vendor_configure(uint32_t rate, int bits, int channels, int frame, int bitr
 // 负值表示库错误 / 容量溢出。
 int vendor_encode(const uint8_t* pcm, uint32_t bytes, uint8_t* out, uint32_t capacity);
 bool vendor_ready();
+// 最近一次 GetParam 读回的码率（诊断用，0=从未读回 / 无 GetParam）。
+// 华为 so 内部量化后的值可能与 set_param 写入值不同，供界面显示「请求 vs 内部值」。
+int vendor_readback_bitrate();
 
 }  // namespace l2hc

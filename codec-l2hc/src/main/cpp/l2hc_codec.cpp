@@ -14,6 +14,7 @@
 
 #include "l2c_echo_hook.h"
 #include "l2hc_codec_info.h"
+#include "l2hc_spatial.h"
 #include "l2hc_codec_state.h"
 #include "l2hc_codec_table.h"
 #include "l2hc_interface.h"
@@ -30,6 +31,9 @@ bool bind_encoder(const port::StackApi& stack) {
     // （对方只提供 AAC）。失败不致命：codec 照样 bind。
     // 失败不致命：codec 照样 bind。
     echo::install(stack);
+    // 华为原版空间音效：读系统属性决定是否透传 / 重发抓包命令。
+    // 默认 mode=0，完全不介入；属性缺失或非法帧只记日志，不影响 codec bind。
+    spatial::install();
 
     const port::EncoderInterface* encoder = bind(stack);
     if (!encoder) {
@@ -89,6 +93,7 @@ bool packet_timestamp(const uint8_t*, const uint8_t* data, uint32_t* timestamp) 
 // 保证选中的 CIE 和线上 SET_CONFIGURATION 永远一致。
 //
 bool make_config_adapter(const void* codec, const uint8_t* peer, uint8_t* result) {
+    if (!port::l2hc_select_allowed()) return false;
     const uint32_t want_hz = requested_rate_for(codec);
     // 把最终判据同步给 core 的 codec_info 路由，让 cfg 报出的采样率与
     // 这里生成的 CIE 严格一致；无请求/不支持值回落到 48k。

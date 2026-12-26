@@ -87,6 +87,12 @@ bool State::negotiated(const uint8_t* bd) const {
     return false;
 }
 
+bool State::recent_bd(uint8_t out[6]) const {
+    if (!recent_neg_ || !recent_neg_->used) return false;
+    if (out) memcpy(out, recent_neg_->bd, 6);
+    return true;
+}
+
 void State::note_tx(const uint8_t* frame, size_t len) {
     if (!frame || len == 0) return;
     size_t slot = own_n_ % kTxRing;
