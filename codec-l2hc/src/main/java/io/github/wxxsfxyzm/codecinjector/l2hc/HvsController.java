@@ -220,10 +220,13 @@ final class HvsController {
                     if (independentSpatialMode != 0 || pendingIndependentMode != 0) {
                         // 独立空间音频切 AAC 的断开重连是预期中间断连：保留 pending 模式与
                         // L2HC 禁选状态，回连后才能落到 AAC 并补发 B4；外部断连仍清理（极昼D）。
-                        if (pendingIndependentMode != 0
-                                && HvsLinkGuard.isIndependentAacReconnect(addr)) {
+                        int keepMode = independentSpatialMode != 0
+                                ? independentSpatialMode : pendingIndependentMode;
+                        if (keepMode != 0 && HvsLinkGuard.isIndependentAacReconnect(addr)) {
+                            // 回连后必须重新下发一次 B4，确保耳机侧独立空间音频在新链路恢复（极昼D）。
+                            pendingIndependentMode = keepMode;
                             L2hcFeature.log("stage=indhvs_link event=disconnect_keeps_pending addr="
-                                    + addr + " mode=" + pendingIndependentMode);
+                                    + addr + " mode=" + keepMode + " pending_rearmed=1");
                         } else {
                             clearIndependentSpatialState("target_disconnected");
                         }
