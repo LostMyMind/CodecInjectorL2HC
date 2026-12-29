@@ -246,8 +246,11 @@ final class HvsLinkGuard {
         }
         Long last = switchAt.get(addr);
         String lastKind = switchKind.get(addr);
-        if (last != null && nowUp - last < HVS_REPAIR_COOLDOWN_MS
-                && kind.equals(lastKind)) {
+        // 独立空间音频的主动开关是用户操作，不受自动修复冷却时间限制；否则首次切换
+        // 失败后 15 秒内再次点击会被直接忽略（极昼D）。
+        boolean explicitSpatial = kind != null && kind.startsWith("indhvs_");
+        if (!explicitSpatial && last != null && nowUp - last < HVS_REPAIR_COOLDOWN_MS
+                && kind != null && kind.equals(lastKind)) {
             L2hcFeature.log("stage=l2hc_auto_select addr=" + addr + " reason=" + reason
                     + " pref_switch_skip_recent kind=" + kind);
             return true;
