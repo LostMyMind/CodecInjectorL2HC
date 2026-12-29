@@ -218,9 +218,15 @@ final class HvsController {
                     hvsTargetConnected = false;
                     if (hvsEnabled) HvsRateGuard.onTargetDisconnected();
                     if (independentSpatialMode != 0 || pendingIndependentMode != 0) {
-                        // 目标断开后必须清掉独立空间音频状态并恢复 L2HC 可选，
-                        // 否则全局选择开关会继续禁用 L2HC，影响后续连接的设备（极昼D）。
-                        clearIndependentSpatialState("target_disconnected");
+                        // 独立空间音频切 AAC 的断开重连是预期中间断连：保留 pending 模式与
+                        // L2HC 禁选状态，回连后才能落到 AAC 并补发 B4；外部断连仍清理（极昼D）。
+                        if (pendingIndependentMode != 0
+                                && HvsLinkGuard.isIndependentAacReconnect(addr)) {
+                            L2hcFeature.log("stage=indhvs_link event=disconnect_keeps_pending addr="
+                                    + addr + " mode=" + pendingIndependentMode);
+                        } else {
+                            clearIndependentSpatialState("target_disconnected");
+                        }
                     }
                     L2hcFeature.log("stage=smart_audio event=target_connected connected=false addr=" + addr);
                     sendSmartAudioState(host.context);
@@ -335,6 +341,7 @@ final class HvsController {
         boolean wasActive = independentSpatialMode != 0 || pendingIndependentMode != 0;
         independentSpatialMode = 0;
         pendingIndependentMode = 0;
+        if (hvsTargetAddr != null) HvsLinkGuard.clearIndependentAacReconnect(hvsTargetAddr);
         HvsLinkGuard.setL2hcSelectable(true);
         if (wasActive) {
             L2hcFeature.log("stage=indhvs_link event=state_cleared reason=" + reason);
@@ -437,6 +444,7 @@ final class HvsController {
         if (!aac) return;
         if (pendingIndependentMode != pending) return;
         pendingIndependentMode = 0;
+        HvsLinkGuard.clearIndependentAacReconnect(device.getAddress());
         L2hcMbbSpatial.get().requestIndependentMode(pending, "indhvs_after_aac");
         L2hcFeature.log("stage=indhvs_link event=aac_ready_send_mode mode=" + pending
                 + " addr=" + device.getAddress());
