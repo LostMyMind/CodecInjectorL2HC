@@ -301,6 +301,41 @@ final class HvsSmartAudioUiHooks {
                     });
         }
 
+        // 回退独立空间音频卡片（P=true）：点击模式走 api.a.Q(String, b.d)，不经 zr.k.q0。
+        // 回退态截住原厂直发 B4，统一改走 onUserSpatialMode 的 AAC/L2HC 联动（极昼D）。
+        Method independentMode = single(bridge, MethodMatcher.create()
+                .declaredClass("com.huawei.audiodevicekit.spatialaudio.api.a")
+                .name("Q")
+                .returnType("void")
+                .paramTypes("java.lang.String", "com.huawei.audiodevicekit.spatialaudio.api.b.d"),
+                loader, "spatial_independent_set_mode");
+        if (independentMode == null) {
+            try {
+                Class<?> apiClass = Class.forName("com.huawei.audiodevicekit.spatialaudio.api.a", false, loader);
+                for (Method candidate : apiClass.getDeclaredMethods()) {
+                    if ("Q".equals(candidate.getName()) && candidate.getParameterCount() == 2
+                            && candidate.getParameterTypes()[0] == String.class) {
+                        independentMode = candidate;
+                        break;
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (independentMode != null) {
+            xposed.hook(independentMode).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                    .intercept(chain -> {
+                        String mac = chain.getArg(0) instanceof String ? (String) chain.getArg(0) : null;
+                        if (!isTargetMac(mac) || !HuaweiSmartAudioBridge.hvsFallbackIndependent) {
+                            return chain.proceed();
+                        }
+                        int mode = intFromModeArg(chain.getArg(1));
+                        if (mode < 0) return chain.proceed();
+                        onUserSpatialMode(mode);
+                        log("stage=smart_audio_spatial event=ind_mode_intercept mode=" + mode);
+                        return null;
+                    });
+        }
         // 查询模式：zr.k.J(String)，返回本地同步的 0/1/2。
         Method getMode = single(bridge, MethodMatcher.create()
                 .usingStrings("getSpatialAudioState()")
@@ -341,7 +376,8 @@ final class HvsSmartAudioUiHooks {
                 + " support=" + describe(support) + " setMode=" + describe(setMode)
                 + " getMode=" + describe(getMode) + " setRoom=" + describe(setRoom)
                 + " getRoom=" + describe(getRoom) + " refresh=" + describe(widgetRefresh) + " widgetType=" + describe(widgetType)
-                + " setIndHvs=" + describe(setIndHvs) + " setIndHvsMbb=" + describe(setIndHvsFromMbb));
+                + " setIndHvs=" + describe(setIndHvs) + " setIndHvsMbb=" + describe(setIndHvsFromMbb)
+                + " indMode=" + describe(independentMode));
     }
 
 
