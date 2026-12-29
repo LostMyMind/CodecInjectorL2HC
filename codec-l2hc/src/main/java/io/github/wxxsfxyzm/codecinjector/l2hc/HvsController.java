@@ -189,6 +189,18 @@ final class HvsController {
                     rememberTarget(device, "connected");
                 }
                 hvsTargetConnected = true;
+                if (independentSpatialMode != 0) {
+                    // 独立空间音频状态跨外部断连保留；回连后安排补发 B4，覆盖
+                    // codecConfigUpdated 在连接建立阶段未回调/迟到的情况（极昼D）。
+                    pendingIndependentMode = independentSpatialMode;
+                    final int rearmMode = independentSpatialMode;
+                    L2hcFeature.log("stage=indhvs_link event=reconnect_rearm addr=" + addr
+                            + " mode=" + rearmMode);
+                    for (final long delay : new long[]{600L, 1500L, 3000L, 6000L}) {
+                        host.handler.postDelayed(() -> trySendIndependentModeAfterConnect(
+                                host, device, addr, rearmMode, "reconnect+" + delay), delay);
+                    }
+                }
                 mbb.onDeviceConnected(addr);
                 L2hcFeature.log("stage=smart_audio event=target_connected connected=true addr=" + addr);
                 sendSmartAudioState(host.context);
@@ -218,18 +230,13 @@ final class HvsController {
                     hvsTargetConnected = false;
                     if (hvsEnabled) HvsRateGuard.onTargetDisconnected();
                     if (independentSpatialMode != 0 || pendingIndependentMode != 0) {
-                        // 独立空间音频切 AAC 的断开重连是预期中间断连：保留 pending 模式与
-                        // L2HC 禁选状态，回连后才能落到 AAC 并补发 B4；外部断连仍清理（极昼D）。
+                        // 独立空间音频是耳机侧持久模式，外部断连也保留状态与 L2HC 禁选，
+                        // 回连后继续落在 AAC 并补发 B4；仅在显式关闭/HVS 接管/清除目标时清理（极昼D）。
                         int keepMode = independentSpatialMode != 0
                                 ? independentSpatialMode : pendingIndependentMode;
-                        if (keepMode != 0 && HvsLinkGuard.isIndependentAacReconnect(addr)) {
-                            // 回连后必须重新下发一次 B4，确保耳机侧独立空间音频在新链路恢复（极昼D）。
-                            pendingIndependentMode = keepMode;
-                            L2hcFeature.log("stage=indhvs_link event=disconnect_keeps_pending addr="
-                                    + addr + " mode=" + keepMode + " pending_rearmed=1");
-                        } else {
-                            clearIndependentSpatialState("target_disconnected");
-                        }
+                        pendingIndependentMode = keepMode;
+                        L2hcFeature.log("stage=indhvs_link event=disconnect_keeps_pending addr="
+                                + addr + " mode=" + keepMode + " pending_rearmed=1");
                     }
                     L2hcFeature.log("stage=smart_audio event=target_connected connected=false addr=" + addr);
                     sendSmartAudioState(host.context);
@@ -344,7 +351,6 @@ final class HvsController {
         boolean wasActive = independentSpatialMode != 0 || pendingIndependentMode != 0;
         independentSpatialMode = 0;
         pendingIndependentMode = 0;
-        if (hvsTargetAddr != null) HvsLinkGuard.clearIndependentAacReconnect(hvsTargetAddr);
         HvsLinkGuard.setL2hcSelectable(true);
         if (wasActive) {
             L2hcFeature.log("stage=indhvs_link event=state_cleared reason=" + reason);
@@ -445,12 +451,36 @@ final class HvsController {
         boolean aac = current.getCodecType() == BluetoothCodecConfig.SOURCE_CODEC_TYPE_AAC
                 && !L2hcFeature.CODEC.matches(current);
         if (!aac) return;
-        if (pendingIndependentMode != pending) return;
+        sendIndependentModeNow(device, pending, "indhvs_after_aac");
+    }
+
+    /** 回连检查：目标链路已协商为 AAC 时补发一次独立空间音频模式（极昼D）。 */
+    private static void trySendIndependentModeAfterConnect(BluetoothHost host,
+            BluetoothDevice device, String addr, int rearmMode, String reason) {
+        if (host == null || device == null) return;
+        if (!hvsTargetConnected || independentSpatialMode != rearmMode) return;
+        if (pendingIndependentMode != rearmMode || !isTargetDevice(device)) return;
+        try {
+            BluetoothCodecStatus status = host.codecStatus(device);
+            if (status == null) return;
+            BluetoothCodecConfig current = status.getCodecConfig();
+            boolean aac = current != null
+                    && current.getCodecType() == BluetoothCodecConfig.SOURCE_CODEC_TYPE_AAC
+                    && !L2hcFeature.CODEC.matches(current);
+            if (!aac) return;
+            sendIndependentModeNow(device, rearmMode, reason);
+        } catch (Throwable error) {
+            L2hcFeature.log("stage=indhvs_link event=reconnect_send_error err=" + error);
+        }
+    }
+
+    private static void sendIndependentModeNow(BluetoothDevice device, int mode, String reason) {
+        if (device == null || mode <= 0) return;
+        if (pendingIndependentMode != mode) return;
         pendingIndependentMode = 0;
-        HvsLinkGuard.clearIndependentAacReconnect(device.getAddress());
-        L2hcMbbSpatial.get().requestIndependentMode(pending, "indhvs_after_aac");
-        L2hcFeature.log("stage=indhvs_link event=aac_ready_send_mode mode=" + pending
-                + " addr=" + device.getAddress());
+        L2hcMbbSpatial.get().requestIndependentMode(mode, reason);
+        L2hcFeature.log("stage=indhvs_link event=aac_ready_send_mode mode=" + mode
+                + " addr=" + device.getAddress() + " reason=" + reason);
     }
 
     static int mode() {

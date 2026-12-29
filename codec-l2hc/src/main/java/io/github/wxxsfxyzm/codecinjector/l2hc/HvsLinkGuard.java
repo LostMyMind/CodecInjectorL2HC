@@ -25,9 +25,7 @@ final class HvsLinkGuard {
     private static final Map<String, String> switchKind = new ConcurrentHashMap<>();
     private static final Map<String, BluetoothCodecConfig> pendingConfig = new ConcurrentHashMap<>();
     private static final Map<String, String> pendingKind = new ConcurrentHashMap<>();
-    // 独立空间音频切 AAC 的断开重连期间保留 pending 状态，避免被目标断连回调清空（极昼D）。
-    private static final Map<String, Long> independentAacReconnectAt = new ConcurrentHashMap<>();
-    private static final long INDEPENDENT_AAC_RECONNECT_TTL_MS = 15000L;
+
     // 连接内原地 reconfig（路线移植自 PR magickual-5，AVDT 写存活验活与联动为极昼D）。
     private static final long INPLACE_CODEC_TIMEOUT_MS = 6000L;
     // 验活延迟必须明显大于停滞阈值，否则切码后写路径恰好冻结时
@@ -64,24 +62,6 @@ final class HvsLinkGuard {
         }
     }
 
-    static void markIndependentAacReconnect(String addr) {
-        if (addr != null) independentAacReconnectAt.put(addr, SystemClock.uptimeMillis());
-    }
-
-    static boolean isIndependentAacReconnect(String addr) {
-        if (addr == null) return false;
-        Long at = independentAacReconnectAt.get(addr);
-        if (at == null) return false;
-        if (SystemClock.uptimeMillis() - at > INDEPENDENT_AAC_RECONNECT_TTL_MS) {
-            independentAacReconnectAt.remove(addr);
-            return false;
-        }
-        return true;
-    }
-
-    static void clearIndependentAacReconnect(String addr) {
-        if (addr != null) independentAacReconnectAt.remove(addr);
-    }
 
     private static boolean inPlaceAllowed() {
         try {
@@ -578,9 +558,7 @@ final class HvsLinkGuard {
         final String addr = device.getAddress();
         pendingConfig.put(addr, cfg);
         pendingKind.put(addr, kind);
-        if (isAac(cfg) && kind != null && kind.startsWith("indhvs_aac")) {
-            markIndependentAacReconnect(addr);
-        }
+
         L2hcFeature.log("stage=l2hc_auto_select addr=" + addr + " reason=" + reason
                 + " pref_switch_fallback_disconnect kind=" + kind + " codec=" + cfg.getCodecType());
         if (writePreset && !L2hcFeature.CODEC.matches(cfg)) {
@@ -598,7 +576,7 @@ final class HvsLinkGuard {
             if (!host.disconnectA2dp(device)) {
                 pendingConfig.remove(addr);
                 pendingKind.remove(addr);
-                clearIndependentAacReconnect(addr);
+
                 switchAt.remove(addr);
                 switchKind.remove(addr);
                 L2hcFeature.log("stage=l2hc_auto_select pref_switch_disconnect_rejected addr=" + addr
@@ -611,7 +589,7 @@ final class HvsLinkGuard {
         } catch (Throwable error) {
             pendingConfig.remove(addr);
             pendingKind.remove(addr);
-            clearIndependentAacReconnect(addr);
+
             switchAt.remove(addr);
             switchKind.remove(addr);
             L2hcFeature.log("stage=l2hc_auto_select pref_switch_disconnect_error=" + error);
