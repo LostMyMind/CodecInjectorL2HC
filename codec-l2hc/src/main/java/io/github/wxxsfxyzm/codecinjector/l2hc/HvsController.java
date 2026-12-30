@@ -97,7 +97,7 @@ final class HvsController {
                     hvsRestoreApplied = true;
                     L2hcNative.nativeSetHvsEnabled(false);
                     persistHvsEnabledMode();
-                    L2hcMbbSpatial.get().updateHvsState(false, hvsMode);
+                    L2hcMbbSpatial.get().dropHvsForIndependent("asset_install_failed");
                     sendSmartAudioState(host.context);
                 }
             };
@@ -148,6 +148,17 @@ final class HvsController {
 
     /** 资产就绪后再把持久化的 HVS 状态写入 native/MBB，确保缺资产时 fail-closed（极昼D）。 */
     private static void applyRestoredHvsState(BluetoothHost host) {
+        if (hvsFallbackIndependent) {
+            // 无可用 HVS 资产时即使旧持久化状态为开启也只走独立空间音频，禁止写入 native/MBB（极昼D）。
+            hvsEnabled = false;
+            hvsRestoreApplied = true;
+            L2hcNative.nativeSetHvsEnabled(false);
+            L2hcMbbSpatial.get().dropHvsForIndependent("restore_fallback_independent");
+            persistHvsEnabledMode();
+            L2hcFeature.log("stage=hvs_asset event=restore_skipped_fallback_independent");
+            sendSmartAudioState(host.context);
+            return;
+        }
         // 先写入模式和房间再启用：set_enabled 会按当前 room 预加载房间资产，
         // 否则先以默认 mode/room 初始化一次再切房间，既浪费一次 SetPara 也存在瞬态错房间。
         L2hcNative.nativeSetHvsMode(hvsMode);
@@ -727,12 +738,14 @@ final class HvsController {
             // 开启先切 AAC 再发独立空间音频 B4，关闭先发 B4=0 再切回 L2HC（极昼D）。
             L2hcFeature.log("stage=smart_audio_spatial event=fallback_independent_block_hvs mode="
                     + requestedMode);
-            if (enable) {
+            if (enable || hvsEnabled) {
                 hvsEnabled = false;
                 L2hcNative.nativeSetHvsEnabled(false);
-                L2hcMbbSpatial.get().updateHvsState(false, hvsMode);
                 persistHvsEnabledMode();
             }
+            // 回退独立空间音频只用 B4 控制；清残留 HVS 跟踪时绝不能向耳机补发 2B58/A7，
+            // 否则会与独立空间音频模式切换冲突并可能打断经典链路（极昼D）。
+            L2hcMbbSpatial.get().dropHvsForIndependent("fallback_independent");
             requestIndependentSpatialMode(host, requestedMode, "smart_spatial");
             sendSmartAudioState(ctx);
             return;
