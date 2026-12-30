@@ -392,24 +392,38 @@ final class HvsController {
         }
     }
 
-    /** 独立空间音频开关联动 AAC/L2HC（极昼D）：开启先切 AAC 再发 2B B4，关闭先发 0 再切回 L2HC。 */
+    /**
+     * 独立空间音频开关联动 AAC/L2HC（极昼D）：开启先切 AAC 再发 2B B4；
+     * 关闭先发 0，随后按用户的声音质量/连接质量优先偏好决定是否切回 L2HC：
+     * 声音质量优先 → 切回 L2HC；连接质量优先 → 保持当前 AAC，不主动切回。
+     */
     static void requestIndependentSpatialMode(BluetoothHost host, int mode, String reason) {
         if (mode < 0 || mode > 2) return;
         if (host == null) return;
         if (mode == 0) {
             final boolean wasActive = independentSpatialMode != 0 || pendingIndependentMode != 0;
             final boolean aacNow = activeCodecIsAac(host);
+            final boolean qualityPreferred = L2hcFeature.effectiveSmartQualityPreferred();
             independentSpatialMode = 0;
             pendingIndependentMode = 0;
             L2hcFeature.log("stage=indhvs_link event=disable reason=" + reason
-                    + " active=" + (wasActive ? 1 : 0) + " current_aac=" + (aacNow ? 1 : 0));
+                    + " active=" + (wasActive ? 1 : 0) + " current_aac=" + (aacNow ? 1 : 0)
+                    + " quality_pref=" + (qualityPreferred ? 1 : 0));
             if (!wasActive) {
                 // 初始状态同步/重复关闭：只解除 L2HC 选择限制，不主动把当前 AAC 切回 L2HC（极昼D）。
                 HvsLinkGuard.setL2hcSelectable(true);
                 return;
             }
             L2hcMbbSpatial.get().requestIndependentMode(0, "indhvs_off:" + reason);
-            HvsLinkGuard.requestCodecToL2hc(host, "indhvs_off:" + reason);
+            if (qualityPreferred) {
+                HvsLinkGuard.requestCodecToL2hc(host, "indhvs_off:" + reason);
+            } else {
+                // 连接质量优先：独立空间音频开启期间切到了 AAC，关闭后保持 AAC；
+                // 只恢复 L2HC 可选，不主动切码，避免与用户偏好冲突并触发重连（极昼D）。
+                HvsLinkGuard.setL2hcSelectable(true);
+                L2hcFeature.log("stage=indhvs_link event=disable_keep_aac reason=" + reason
+                        + " quality_pref=0 current_aac=" + (aacNow ? 1 : 0));
+            }
             return;
         }
         ensureIndependentTarget(host);
