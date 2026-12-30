@@ -138,6 +138,24 @@ public final class L2hcMbbSpatial {
     }
 
     /**
+     * 回退独立空间音频时清理残留的 HVS 跟踪状态（极昼D）。
+     * 只清本地状态、不向耳机发送 2B58 Stop / 2B A7：独立空间音频仅由 B4 控制，
+     * 混发 HVS 指令会与 B4 模式切换冲突，可能触发耳机经典链路异常。
+     */
+    public void dropHvsForIndependent(String reason) {
+        boolean hadState;
+        synchronized (lifecycleLock) {
+            hadState = hvsEnabled || trackingRequested || trackThread != null
+                    || activeSession != null;
+        }
+        hvsEnabled = false;
+        hvsMode = 0;
+        if (!hadState) return;
+        stopTrackingInternal(false);
+        log("event=hvs_drop_for_independent reason=" + reason);
+    }
+
+    /**
      * L2HC 编码流（HVS 会话）启停回调（极昼D）。
      * 对齐官方 SpatialAudioApi：effect start 时若距上次停止 &gt;=1900ms 或 imuMode!=1
      * 发 2B58 Follow 重设零点；effect stop 记录 lastStopTime，600ms 后仍停止才发 2B58 Stop。
@@ -608,7 +626,11 @@ public final class L2hcMbbSpatial {
         }
         boolean want = wantTracking();
         if (!want) {
-            stopTrackingInternal(true);
+            // 仅在确实有跟踪在跑时才发 2B58 Stop/A7；否则每次连接/同步都会凭空向耳机注入 HVS 关闭帧，
+            // 在回退独立空间音频时还会与 B4 模式切换冲突（极昼D）。
+            if (trackingRequested || trackThread != null || activeSession != null) {
+                stopTrackingInternal(trackingRequested || trackThread != null);
+            }
             return;
         }
         String mac = HvsMbbClient.resolveMac(macHint, requestedMac, macResolver);
