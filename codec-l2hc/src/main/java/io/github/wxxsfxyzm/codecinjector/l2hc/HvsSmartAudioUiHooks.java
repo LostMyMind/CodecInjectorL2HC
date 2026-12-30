@@ -166,13 +166,36 @@ final class HvsSmartAudioUiHooks {
         if (setIndHvs != null) {
             xposed.hook(setIndHvs).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
                     .intercept(chain -> {
+                        Object widget = chain.getThisObject();
                         boolean on = Boolean.TRUE.equals(chain.getArg(0));
-                        if (on && !HuaweiSmartAudioBridge.hvsFallbackIndependent
-                                && isTargetContext(chain.getThisObject(), null)) {
-                            log("stage=smart_audio_spatial event=block_indhvs_widget arg=true");
-                            return null;
+                        if (on && isTargetContext(widget, null)) {
+                            if (!HuaweiSmartAudioBridge.hvsFallbackIndependent) {
+                                log("stage=smart_audio_spatial event=block_indhvs_widget arg=true");
+                                return null;
+                            }
+                            Object result = chain.proceed();
+                            // setIndHvs(true) 会从华为 FeatureMbbState 缓存回填选中态；缓存可能是旧模式，
+                            // 回连后必须用模块内存态重新落一次 UI 选中态，避免显示成头追/固定（极昼D）。
+                            Handler handler = mainHandler;
+                            if (handler != null) handler.post(() -> refreshSpatialWidget(widget));
+                            return result;
                         }
                         return chain.proceed();
+                    });
+        }
+        Method setConnectState = x5 != null
+                ? findMethodDeep(x5.getDeclaringClass(), "setConnectState", boolean.class) : null;
+        if (setConnectState != null) {
+            xposed.hook(setConnectState).setExceptionMode(XposedInterface.ExceptionMode.PROTECTIVE)
+                    .intercept(chain -> {
+                        Object widget = chain.getThisObject();
+                        Object result = chain.proceed();
+                        if (Boolean.TRUE.equals(chain.getArg(0)) && isTargetContext(widget, null)
+                                && HuaweiSmartAudioBridge.hvsFallbackIndependent) {
+                            Handler handler = mainHandler;
+                            if (handler != null) handler.post(() -> refreshSpatialWidget(widget));
+                        }
+                        return result;
                     });
         }
         if (setIndHvsFromMbb != null) {
@@ -488,21 +511,41 @@ final class HvsSmartAudioUiHooks {
 
     private static void refreshSpatialWidget(Object widget) {
         try {
-            // 原 X1()（字符串锚点 spatialAudioRoomState = %s）刷新模式文本与关闭/固定/跟随选中态；
-            // 不再按混淆名 X1/G5 兜底，避免 SmartAudio 更新后误调用同名无关方法。
+            // 原 X1()（字符串锚点 spatialAudioRoomState = %s）只刷新声场文本/显隐，不刷新选中态；
+            // 选中态单独按模块状态落回，避免回连时 setIndHvs(true) 用华为缓存覆盖成头追/固定（极昼D）。
             Method refresh = spatialRefreshMethod;
             if (refresh != null) {
                 refresh.setAccessible(true);
                 refresh.invoke(widget);
-                return;
+            } else {
+                Method setState = findMethodDeep(widget.getClass(), "setSpatialAudioState", int.class);
+                if (setState != null) {
+                    setState.setAccessible(true);
+                    setState.invoke(widget, spatialMode);
+                }
             }
-            Method setState = findMethodDeep(widget.getClass(), "setSpatialAudioState", int.class);
-            if (setState != null) {
-                setState.setAccessible(true);
-                setState.invoke(widget, spatialMode);
-            }
+            applySpatialModeSelection(widget);
         } catch (Throwable error) {
             log("stage=smart_audio_spatial event=refresh_failed error=" + error);
+        }
+    }
+
+    private static void applySpatialModeSelection(Object widget) {
+        try {
+            String setterName;
+            if (spatialMode == 0) setterName = "setSpatialAudioOff";
+            else if (spatialMode == 1) setterName = "setSpatialAudioFollow";
+            else if (spatialMode == 2) setterName = "setSpatialAudioFixed";
+            else return;
+            Method setter = findMethodDeep(widget.getClass(), setterName, boolean.class);
+            if (setter == null) {
+                log("stage=smart_audio_spatial event=mode_select_missing mode=" + spatialMode);
+                return;
+            }
+            setter.setAccessible(true);
+            setter.invoke(widget, true);
+        } catch (Throwable error) {
+            log("stage=smart_audio_spatial event=mode_select_failed mode=" + spatialMode + " error=" + error);
         }
     }
 }

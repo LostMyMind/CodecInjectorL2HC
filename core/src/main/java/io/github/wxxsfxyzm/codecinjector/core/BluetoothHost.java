@@ -80,6 +80,20 @@ public final class BluetoothHost {
         return (BluetoothCodecStatus) method.invoke(service, device);
     }
 
+    /** 查询 A2dpService 当前是否把目标设备标记为 PLAYING（含 AAC offload 播放）。 */
+    public boolean isA2dpPlaying(BluetoothDevice device) throws ReflectiveOperationException {
+        Object service = a2dpService();
+        for (Class<?> cls = service.getClass(); cls != null; cls = cls.getSuperclass()) {
+            try {
+                Method method = cls.getDeclaredMethod("isA2dpPlaying", BluetoothDevice.class);
+                method.setAccessible(true);
+                return Boolean.TRUE.equals(method.invoke(service, device));
+            } catch (NoSuchMethodException ignored) {
+            }
+        }
+        throw new NoSuchMethodException("A2dpService.isA2dpPlaying(BluetoothDevice)");
+    }
+
     public void setCodecConfigPreference(BluetoothDevice device, BluetoothCodecConfig config)
             throws ReflectiveOperationException {
         Object service = a2dpService();
