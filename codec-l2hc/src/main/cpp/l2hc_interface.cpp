@@ -258,6 +258,8 @@ void spatialize_pcm(uint32_t frames) {
                          (static_cast<int32_t>(static_cast<int8_t>(b[2])) << 16);
     }
     port::spatial().process(spatial_pcm, frames);
+    // 场景音效氛围（2027-01-01）：手机端混响，scene=0 直通零开销。
+    l2hc::spatial::process_scene(spatial_pcm, frames, sample_rate);
     for (uint32_t i = 0; i < samples; ++i) {
         const int32_t v = spatial_pcm[i];
         uint8_t* b = pcm + i * 3;

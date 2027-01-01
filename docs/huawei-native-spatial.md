@@ -146,3 +146,27 @@ start_session 重建」节奏。
 - 华为原版渲染需要耳机端固件在 AAC 上启用独立空间音频（FreeClip 2 / FreeBuds 7i / Pro 5 等）；
   若耳机不支持，AAC 切换成功但无空间听感，可点码率档回到 L2HC 手机端渲染。
 - L2HC 下无法使用耳机端渲染（固件限制），此时空间音效自动由手机端 Dolby 阶段承接，功能不丢。
+
+## 场景音效在 L2HC 下的实现（2027-01-01，v1.0.14）
+
+耳机的 `0x18` feature field `0x03` 场景值（0=默认空间 / 1=有声剧场 / 2=电影院 / 3=音乐厅）
+只对 **AAC 链路的耳机端原生渲染**有意义。L2HC 下空间渲染在手机端 Dolby，耳机固件不参与，
+写不同场景值听感完全相同——这就是旧版「三个场景没有任何区别」的原因。
+
+v1.0.14 起手机端补上场景差异：`l2hc_spatial.cpp` 新增 Freeverb 拓扑的立体声混响引擎，
+在 `port::spatial()`（Dolby）渲染后、L2HC 编码前叠加（`spatialize_pcm` →
+`l2hc::spatial::process_scene`）。三个场景用不同参数组合做出可闻区别：
+
+| 场景 | comb 反馈（RT60≈） | 湿度 | 阻尼 | R 通道扩展 |
+|---|---|---|---|---|
+| 有声剧场 | 0.64（≈0.3 s） | 0.35 | 0.62 | 0.5 ms |
+| 电影院 | 0.86（≈0.9 s） | 0.42 | 0.42 | 1.1 ms |
+| 音乐厅 | 0.90（≈1.2 s） | 0.55 | 0.25 | 1.9 ms |
+
+- **默认空间（0）**：直通，零开销；混响只在 scene>0 且 Dolby 阶段运行时消耗 CPU
+  （每样本约 24 个乘加，96 kHz 下 <0.3 ms/帧，远低于 10 ms 编码预算）。
+- **头部跟踪 / 固定**两种模式均可用；场景随 `ACTION_SPATIAL_SET` 广播的
+  `spatial_scene` extra 下发到蓝牙进程（`nativeSetSpatialScene`），并写
+  `persist.codecinjector.l2hc.spatial.scene` + 模块 Prefs，跨重启恢复。
+- **AAC 链路（华为原版）**仍写耳机 `0x18/0x03`，场景由耳机固件自己渲染，行为不变。
+- 阈值/听感可调：`l2hc_spatial.cpp` 里 `kPresets` 的 room/damp/wet/spread 四个参数。

@@ -36,6 +36,14 @@ final class L2hcNative {
     static native void nativeSetSpatialMode(int mode);
 
     /**
+     * 场景音效（手机端混响氛围，仅 L2HC 手机端 Dolby 渲染时生效）：
+     * 0=默认空间（直通）1=有声剧场 2=电影院 3=音乐厅。
+     * 耳机 0x18/0x03 场景只对 AAC 耳机端渲染有意义；L2HC 下由本 native 层
+     * 在 Dolby 渲染后叠加混响实现场景差异，跨蓝牙进程重启用 persist 属性恢复。
+     */
+    static native void nativeSetSpatialScene(int scene);
+
+    /**
      * 采样率偏好（Hz）：框架无显式请求速率时使用。0=未设置（首次连接按耳机声明
      * 最高档初始化）；44100/48000/88200/96000=用户设定，跨重连一直沿用。
      * 框架每连接的请求（开发者选项「蓝牙音频采样率」）写进 codec 对象，且始终

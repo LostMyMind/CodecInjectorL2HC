@@ -49,6 +49,8 @@ public final class L2hcFeature implements CodecFeature {
     private static final String APP_PACKAGE = "io.github.wxxsfxyzm.codecinjector";
     private static volatile int qualityMode;
     private static volatile int spatialMode;
+    // 场景音效（手机端混响氛围）：-1=未同步，0=默认空间 1=剧场 2=电影院 3=音乐厅。
+    private static volatile int spatialScene = -1;
     // 当前生效的链路状态（编解码器名 / 采样率 Hz / 位深 bit），由 codec 回调更新，
     // broadcastState 原样回传给 App 做高亮与显示。
     private static volatile String currentCodecName = "";
@@ -74,6 +76,7 @@ public final class L2hcFeature implements CodecFeature {
     private static final String PREF_TARGET_KBPS = "target_kbps";
     // 华为原版空间音效开关：0=关（默认，走系统 Dolby），1=开（透传给耳机端渲染）。
     private static final String PREF_SPATIAL = "spatial_mode";
+    private static final String PREF_SCENE = "spatial_scene";
     // 档位扩展到 0..4 后的一次性迁移标记。旧语义 1=640/2=320/3=192，
     // 新语义 1=960/2=640/3=320/4=192；迁移把老值 +1，保住用户原来的固定 640。
     private static final String PREF_QUALITY_MIGRATED = "quality_v2_migrated";
@@ -1135,7 +1138,22 @@ public final class L2hcFeature implements CodecFeature {
      * 渲染端由当前 codec 决定（见 {@link #syncSpatialEngine()}）：AAC 下交给华为原版耳机端
      * （App 通过 SPP 写 0x18），L2HC 下由编码前的手机端 Dolby 阶段承接。 */
     private static void applySpatial(Context context, int mode) {
+        applySpatial(context, mode, -1);
+    }
+
+    /** scene >= 0 时顺带更新场景音效（手机端混响；AAC 下耳机端场景由 App 写 0x18/0x03）。
+     *  场景常量与 App 侧 HuaweiSpatial 一致：0=默认空间 1=剧场 2=电影院 3=音乐厅。 */
+    private static void applySpatial(Context context, int mode, int scene) {
         spatialMode = (mode >= 0 && mode <= 2) ? mode : 0;
+        if (scene >= 0 && scene <= 3) {
+            spatialScene = scene;
+            L2hcNative.nativeSetSpatialScene(scene);
+            SharedPreferences currentScene = prefs;
+            if (currentScene != null) {
+                currentScene.edit().putInt(PREF_SCENE, scene).apply();
+            }
+            log("stage=l2hc_spatial_scene applied=" + scene);
+        }
         SharedPreferences current = prefs;
         if (current != null) current.edit().putInt(PREF_SPATIAL, spatialMode).apply();
         syncSpatialEngine();
@@ -1284,8 +1302,12 @@ public final class L2hcFeature implements CodecFeature {
         // 从 persist 属性读过一次，这里用 Prefs 的值覆盖，保证界面与持久一致。
         int restoredSpatial = restored.getInt(PREF_SPATIAL, 0);
         spatialMode = (restoredSpatial >= 0 && restoredSpatial <= 2) ? restoredSpatial : 0;
+        // 场景音效恢复：native 侧 install() 也从 persist 属性读过一次，这里用 Prefs 覆盖。
+        spatialScene = restored.getInt(PREF_SCENE, 0);
+        if (spatialScene < 0 || spatialScene > 3) spatialScene = 0;
+        L2hcNative.nativeSetSpatialScene(spatialScene);
         // 引擎按当前 codec 自动选择：AAC=华为原版（耳机端），L2HC=手机端 Dolby。
-        log("stage=l2hc_spatial restored=" + spatialMode);
+        log("stage=l2hc_spatial restored=" + spatialMode + " scene=" + spatialScene);
         syncSpatialEngine();
         // 物理重连应答：主动断开后（恢复音频 / codec 切换兜底）自动把设备连回来，
         // 若一次 connect 未成功则有限次重试，不要求用户再点「重连音频链路」。
@@ -1432,7 +1454,9 @@ public final class L2hcFeature implements CodecFeature {
                 String action = intent.getAction();
                 if (L2hcSettingsQualityBridge.ACTION_SPATIAL_SET.equals(action)) {
                     applySpatial(ctx, intent.getIntExtra(
-                            L2hcSettingsQualityBridge.EXTRA_SPATIAL, 0));
+                            L2hcSettingsQualityBridge.EXTRA_SPATIAL, 0),
+                            intent.getIntExtra(
+                                    L2hcSettingsQualityBridge.EXTRA_SCENE, -1));
                     return;
                 }
                 if (L2hcSettingsQualityBridge.ACTION_SPATIAL_QUERY.equals(action)) {

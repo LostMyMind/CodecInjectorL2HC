@@ -65,6 +65,7 @@ public final class MainActivity extends Activity {
     private static final String EXTRA_PACKET_COUNT = "packet_count";
     private static final String EXTRA_FRAGMENT_COUNT = "fragment_count";
     private static final String EXTRA_SPATIAL = "spatial";
+    private static final String EXTRA_SCENE = "spatial_scene";
     private static final String EXTRA_CODEC = "codec";
     private static final String EXTRA_RATE_HZ = "rate_hz";
     private static final String EXTRA_CURRENT_CODEC = "current_codec";
@@ -386,7 +387,9 @@ public final class MainActivity extends Activity {
         appliedSpatialKey = "";
         lastSpatialWatchAtMs = 0L;
         render();
-        sendToBluetooth(new Intent(ACTION_SPATIAL_SET).putExtra(EXTRA_SPATIAL, mode));
+        sendToBluetooth(new Intent(ACTION_SPATIAL_SET)
+                .putExtra(EXTRA_SPATIAL, mode)
+                .putExtra(EXTRA_SCENE, selectedScene));
         if (mode != HuaweiSpatial.MODE_OFF) {
             setPreferAac(true);
             autoAacAttempts = 0;
@@ -418,13 +421,19 @@ public final class MainActivity extends Activity {
         prefs.edit().putInt(PREF_SCENE, selectedScene).apply();
         appliedSpatialKey = "";
         render();
+        // 场景音效随模式广播一起下发（L2HC 手机端渲染时由蓝牙进程实现混响）。
+        sendToBluetooth(new Intent(ACTION_SPATIAL_SET)
+                .putExtra(EXTRA_SPATIAL, selectedSpatial)
+                .putExtra(EXTRA_SCENE, selectedScene));
         if (selectedSpatial == HuaweiSpatial.MODE_OFF) {
             status.setText("场景音效需先开启头部跟踪 / 固定；已保存选择：" + HuaweiSpatial.sceneLabel(selectedScene));
             return;
         }
         maybeApplySpatial();
         status.setText("场景音效：" + HuaweiSpatial.sceneLabel(selectedScene)
-                + "（华为原版耳机端渲染时生效）");
+                + ("native".equals(currentEngineKey())
+                        ? "（华为原版耳机端渲染时生效）"
+                        : "（L2HC 手机端混响，随模式一起生效）"));
     }
 
     /**
@@ -821,7 +830,9 @@ public final class MainActivity extends Activity {
      * 蓝牙进程比较当前状态后对已一致项直接跳过，不会重复触发重协商。
      */
     private void pushSavedState() {
-        sendToBluetooth(new Intent(ACTION_SPATIAL_SET).putExtra(EXTRA_SPATIAL, selectedSpatial));
+        sendToBluetooth(new Intent(ACTION_SPATIAL_SET)
+                .putExtra(EXTRA_SPATIAL, selectedSpatial)
+                .putExtra(EXTRA_SCENE, selectedScene));
         if (selectedRateHz > 0) {
             sendToBluetooth(new Intent(ACTION_RATE_SET).putExtra(EXTRA_RATE_HZ, selectedRateHz));
         }

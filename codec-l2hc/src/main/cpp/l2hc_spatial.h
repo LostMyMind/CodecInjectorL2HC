@@ -34,5 +34,16 @@ int mode();
 // 属性供下次启动恢复。mode>=2 时顺带重读 Hiecho 抓包帧属性。返回实际生效的模式。
 int set_mode(int mode);
 
+// 场景音效（2027-01-01 手机端氛围渲染）：耳机的 0x18/0x03 场景只作用于耳机端原生渲染
+// （AAC 链路），L2HC 下渲染在手机端 Dolby，耳机场景听不出区别；因此手机端在 Dolby 渲染后
+// 施加一段轻量混响（Freeverb 拓扑），三个场景用不同衰减/湿度/声场宽度做出可闻区别。
+// scene: 0=默认空间（直通，零开销）1=有声剧场 2=电影院 3=音乐厅。
+int scene();
+int set_scene(int scene);
+
+// 在编码线程于 port::spatial().process() 之后调用：按当前场景施加混响氛围。
+// scene=0 时直接返回，零开销。sample_rate 用于分配延迟线（44.1k~96k）。
+void process_scene(int32_t* pcm, uint32_t frames, uint32_t sample_rate);
+
 }  // namespace spatial
 }  // namespace l2hc

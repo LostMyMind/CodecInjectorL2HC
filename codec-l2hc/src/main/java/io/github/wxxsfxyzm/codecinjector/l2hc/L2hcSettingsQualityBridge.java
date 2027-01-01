@@ -65,6 +65,9 @@ final class L2hcSettingsQualityBridge {
     static final String ACTION_SPATIAL_STATE =
             "io.github.wxxsfxyzm.codecinjector.action.L2HC_SPATIAL_STATE";
     static final String EXTRA_SPATIAL = "spatial";
+    // 场景音效（随 ACTION_SPATIAL_SET 一起发）：0=默认空间 1=有声剧场 2=电影院 3=音乐厅。
+    // L2HC 下由手机端混响实现（nativeSetSpatialScene）；AAC 下仍写耳机 0x18/0x03。
+    static final String EXTRA_SCENE = "spatial_scene";
     // 独立 App 把开发者选项里的「蓝牙音频编解码器 / 采样率 / 位深」搬到界面：
     // ACTION_CODEC_SET 选择编解码器（"l2hc" / "aac"），ACTION_RATE_SET 选择采样率（Hz）。
     // 蓝牙进程用标准 setCodecConfigPreference 重协商，与开发者选项走同一条框架路径。

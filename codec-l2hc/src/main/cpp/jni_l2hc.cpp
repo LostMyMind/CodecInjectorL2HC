@@ -35,6 +35,13 @@ Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeSetSpatialMode(JNIE
     l2hc::spatial::set_mode(static_cast<int>(mode));
 }
 
+// 场景音效（手机端混响氛围）：0=默认空间 1=有声剧场 2=电影院 3=音乐厅。
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT void JNICALL
+Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeSetSpatialScene(JNIEnv*, jclass,
+                                                                             jint scene) {
+    l2hc::spatial::set_scene(static_cast<int>(scene));
+}
+
 extern "C" __attribute__((visibility("default"), used)) JNIEXPORT void JNICALL
 Java_io_github_wxxsfxyzm_codecinjector_l2hc_L2hcNative_nativeSetEchoEnabled(JNIEnv*, jclass,
                                                                             jboolean enabled) {
