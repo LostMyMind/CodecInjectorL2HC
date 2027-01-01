@@ -107,6 +107,34 @@ constexpr uint32_t kMaxDuePerTick = 2;
 //   slot 数推进，不会漂移）。
 constexpr bool kPacingRoundNearest = true;
 
+// ---------------------------------------------------------------------------
+// 固定档位的拥塞避让（2027-01-01，640 稳定性收敛）。
+//
+// 2027-01-01 真机遥测（FreeClip 2，96 kHz / 640 kbps，链路 a=3 即 3 Mbps EDR）：
+// pacing/编码/帧形/整队清空全部健康，唯一残存的断续是一次拥塞突发里
+// 护栏连续丢 16 帧（约 160 ms 静音）：空口被 Wi-Fi 共存等瞬时抢占，
+// 队列从低位一路涨到 24，硬上限护栏只来得及丢帧。
+// 320 档同突发下队列涨不起来（每帧空口字节只有一半），所以「稳如 320」。
+//
+// 方案：队列逼近硬上限时把编码器**临时**降到 320（帧变小 → 空口消费速率
+// 翻倍 → 积压排空），安静片刻后**自动恢复**用户选择的固定档位。
+// 与 2026-12-19 被回退的 kHighTierGuard 不同：那是永久降档不回升；
+// 这里是瞬态避让，结束时必定回到 target_kbps，用户选的档位不被改动。
+// 硬上限丢帧逻辑在避让期间仍然生效，绝不越过栈的 28 帧整队清空线。
+constexpr bool kCongestionRelief = true;
+// 预警水位：队列到这个深度就降档避让（硬上限 24 之前留 4 帧余量）。
+constexpr uint32_t kReliefTriggerLen = 20;
+// 恢复条件：队列回落到这个深度以下并保持 kReliefQuietUs。
+constexpr uint32_t kReliefQuietLen = 6;
+// 避让档：声明/显示集合里公认稳定的 320 kbps。
+constexpr uint32_t kReliefBitrate = 320;
+// 最短避让时长：避免「降下去马上升回来」的抖动。
+constexpr uint64_t kReliefMinUs = 2ULL * 1000 * 1000;
+// 队列安静多久才恢复（排空后多留一点余量观察）。
+constexpr uint64_t kReliefQuietUs = 2500ULL * 1000;
+// 恢复后的冷却期：期间即使队列再次逼近上限也只丢帧不再降档，防止档位来回抖。
+constexpr uint64_t kReliefCooldownUs = 15ULL * 1000 * 1000;
+
 // 用协商到的掩码重建阶梯。掩码为空时退回 320 kbps 一档。
 void build_ladder(uint16_t mask) {
     g_ladder_size = static_cast<uint32_t>(bitrate_ladder(mask, g_ladder, kBitrateLadderSize));
@@ -258,6 +286,12 @@ uint32_t guard_last_fail;
 uint64_t guard_last_eval;
 bool guard_tripped = false;             // 本次会话是否已降档（不再回升）
 
+// 固定档位拥塞避让状态（见 kCongestionRelief 常量说明）。
+bool relief_active;                     // 是否处于临时降档避让中
+uint64_t relief_start_us;               // 本次避让开始时刻
+uint64_t relief_quiet_us;               // 队列最近一次回落到安静水位以下的时刻
+uint64_t relief_restore_us;             // 上次恢复的时刻（兼做冷却锚点）
+
 uint64_t now_us() {
     timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -291,6 +325,10 @@ void reset() {
     guard_last_eval = 0;
     guard_last_fail = 0;
     guard_tripped = false;
+    relief_active = false;
+    relief_start_us = 0;
+    relief_quiet_us = 0;
+    relief_restore_us = 0;
     tx_queue_len = 0;
     tx_queue_high = 0;
     dropped_frames = 0;
@@ -322,6 +360,42 @@ void apply_bitrate(uint32_t kbps) {
 // 拥塞事件累计：栈的 enqueue 失败（含整队 flush 后的连带失败）+ 驱动层护栏主动丢帧。
 // 自适应档（mode 0）用它做升降档评估，否则护栏丢帧对 ABR 是不可见的。
 uint32_t congestion_events() { return packets.enqueue_fail() + dropped_frames; }
+
+// 固定档位的拥塞避让（详见 kCongestionRelief 常量说明）。
+// 只服务 target_kbps != 0 的固定档：自适应档已有 abr_evaluate 管理，
+// 两者互不干扰。调用点在每个 tick 的发帧循环之前（tx_queue_len 已刷新）。
+void congestion_relief_tick(uint64_t now) {
+    if (!kCongestionRelief || faulted) return;
+    const uint32_t target = __atomic_load_n(&target_kbps, __ATOMIC_RELAXED);
+    if (target == 0 || target <= kReliefBitrate) return;
+    if (relief_active) {
+        if (tx_queue_len <= kReliefQuietLen) {
+            if (relief_quiet_us == 0) relief_quiet_us = now;
+            const bool min_held = now - relief_start_us >= kReliefMinUs;
+            if (min_held && now - relief_quiet_us >= kReliefQuietUs) {
+                relief_active = false;
+                relief_restore_us = now;
+                info("l2hc_relief_up", static_cast<int>(target),
+                     static_cast<int>(tx_queue_len));
+                apply_bitrate(target);  // 必定回到用户选择的固定档
+            }
+        } else {
+            relief_quiet_us = 0;  // 队列再次堆积：继续避让，静默计时重新开始
+        }
+        return;
+    }
+    // 未在避让：队列逼近硬上限 → 临时降档排空积压。
+    if (tx_queue_len < kReliefTriggerLen) return;
+    if (relief_restore_us != 0 && now - relief_restore_us < kReliefCooldownUs) return;
+    const uint32_t current = __atomic_load_n(&active_bitrate, __ATOMIC_RELAXED);
+    if (current <= kReliefBitrate) return;
+    relief_active = true;
+    relief_start_us = now;
+    relief_quiet_us = 0;
+    info("l2hc_relief_down", static_cast<int>(current),
+         static_cast<int>(tx_queue_len));
+    apply_bitrate(kReliefBitrate);
+}
 
 // 自适应模式（0）：ACL 写路径拥塞时沿阶梯降档，长时间干净才升一档。
 // 固定档位不受影响。
@@ -506,6 +580,9 @@ void send_frames(uint64_t /*timestamp_us*/) {
     }
     if (due == 0) return;
     if (due > kMaxDuePerTick) due = kMaxDuePerTick;  // 限制单次回调的补帧量
+    // 固定档拥塞避让：队列逼近硬上限时临时降 320 排空积压，安静后自动恢复。
+    // 放在护栏丢帧判定之前，理想情况下一次帧都不用丢。
+    congestion_relief_tick(now);
     // 注意：这里不要再加「队列偏高就只发 1 帧」的软限流。tick 只有约 92 次/秒，
     // 压到 1 帧/tick 等于把生产速率降到 92 帧/秒，RTP 时钟跟不上 100 帧/秒，
     // 耳机 jitter buffer 每秒净流失约 8 帧，几秒内必然抽空 → 周期性断音。
