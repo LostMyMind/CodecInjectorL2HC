@@ -70,6 +70,7 @@ constexpr uint32_t kAbrTiers[kAbrTierCount] = {960, 640, 320};
 constexpr uint32_t kAbrEvalMs = 1000;      // 拥塞失败差值的评估窗口
 constexpr uint32_t kAbrDownFails = 3;      // 窗口内 >=3 次拥塞事件 => 降档
 constexpr uint32_t kAbrDownLen = 20;       // 队列水位预警线（硬上限 24 前）
+constexpr uint32_t kAbrWaterMinTicks = 5;  // 1s 窗口内至少 N 个 tick 超线才降档（防瞬时尖峰）
 constexpr uint32_t kAbrUpQuietLen = 6;     // 升档要求的队列安静水位
 constexpr uint64_t kAbrUpQuietUs = 5ULL * 1000 * 1000;   // 安静持续时长
 constexpr uint64_t kAbrMinHoldUs = 3ULL * 1000 * 1000;   // 每档最短停留
@@ -297,6 +298,7 @@ uint32_t abr_tier;                 // 当前所在档（0=960, 1=640, 2=320）
 uint64_t abr_quiet_us;             // 队列最近一次进入安静水位的时刻
 uint64_t abr_last_move_us;         // 上次降/升档时刻（最短停留用）
 uint64_t abr_state_log_us;         // l2hc_abr_state 周期遥测节流
+uint32_t abr_water_ticks;          // 本评估窗口内队列超预警线的 tick 数
 // 自适应码率状态（仅档位 0）。active_bitrate 是编码器实际运行的速率，
 // 也是 current_bitrate_bps() 上报的值。
 uint32_t active_bitrate = kFallbackBitrate;  // 原子
@@ -343,6 +345,7 @@ void reset() {
     abr_last_eval = 0;
     abr_last_fail = 0;
     abr_state_log_us = 0;
+    abr_water_ticks = 0;
     abr_tier = 0;
     abr_quiet_us = 0;
     abr_last_move_us = 0;
@@ -428,34 +431,39 @@ void congestion_relief_tick(uint64_t now) {
 void abr_evaluate(uint64_t now) {
     const uint32_t mode = __atomic_load_n(&quality_mode, __ATOMIC_RELAXED);
     if (mode != 0) return;
-    // 拥塞失败差值：1 秒窗口（护栏丢帧 + enqueue 失败都算）。
-    uint32_t delta = 0;
+    // 水位累计：整个评估窗口内队列超预警线的 tick 数（tick ~92 次/秒）。
+    // 降档判定只在窗口边界做，瞬时尖峰（启动突发、单次卡顿）不会触发，
+    // 也不会出现一个 tick 内连降数档的级联（真机实测曾 10ms 内 960→320）。
+    if (tx_queue_len >= kAbrDownLen) ++abr_water_ticks;
     if (abr_last_eval == 0) {
         abr_last_eval = now;
         abr_last_fail = congestion_events();
         return;
     }
-    if (now - abr_last_eval >= kAbrEvalMs * 1000) {
-        const uint32_t fails = congestion_events();
-        delta = fails >= abr_last_fail ? fails - abr_last_fail : 0;
-        abr_last_eval = now;
-        abr_last_fail = fails;
-        // 周期状态遥测（10 秒一条，仅评估窗口内打）：
-        //   l2hc_abr_state a=当前码率, b=档位*1000+队列长度（档位 0=960/1=640/2=320）
-        //   l2hc_abr_fail  a=本窗口拥塞事件增量, b=累计拥塞事件
-        // 升档卡死时结合 l2hc_queue_peak / l2hc_transport 可直接区分卡因：
-        // 水位（queue 高）、拥塞失败（delta 高）还是安静计时未满。
-        if (abr_state_log_us == 0 || now - abr_state_log_us >= 10ULL * 1000 * 1000) {
-            abr_state_log_us = now;
-            info("l2hc_abr_state", static_cast<int>(__atomic_load_n(&active_bitrate,
-                                                                    __ATOMIC_RELAXED)),
-                 static_cast<int>(abr_tier * 1000u +
-                                  (tx_queue_len > 999u ? 999u : tx_queue_len)));
-            info("l2hc_abr_fail", static_cast<int>(delta), static_cast<int>(fails));
-        }
-    }
+    // 拥塞失败差值：1 秒窗口（护栏丢帧 + enqueue 失败都算）。
+    if (now - abr_last_eval < kAbrEvalMs * 1000) return;
+    const uint32_t fails = congestion_events();
+    const uint32_t delta = fails >= abr_last_fail ? fails - abr_last_fail : 0;
+    abr_last_eval = now;
+    abr_last_fail = fails;
     const bool fail_hit = delta >= kAbrDownFails;
-    const bool water_hit = tx_queue_len >= kAbrDownLen;
+    // 水位按窗口判定：窗口内至少 kAbrWaterMinTicks 个 tick 超线才算拥塞。
+    const bool water_hit = abr_water_ticks >= kAbrWaterMinTicks;
+    abr_water_ticks = 0;
+
+    // 周期状态遥测（10 秒一条，仅评估窗口内打）：
+    //   l2hc_abr_state a=当前码率, b=档位*1000+队列长度（档位 0=960/1=640/2=320）
+    //   l2hc_abr_fail  a=本窗口拥塞事件增量, b=累计拥塞事件
+    // 升档卡死时结合 l2hc_queue_peak / l2hc_transport 可直接区分卡因：
+    // 水位（queue 高）、拥塞失败（delta 高）还是安静计时未满。
+    if (abr_state_log_us == 0 || now - abr_state_log_us >= 10ULL * 1000 * 1000) {
+        abr_state_log_us = now;
+        info("l2hc_abr_state", static_cast<int>(__atomic_load_n(&active_bitrate,
+                                                                __ATOMIC_RELAXED)),
+             static_cast<int>(abr_tier * 1000u +
+                              (tx_queue_len > 999u ? 999u : tx_queue_len)));
+        info("l2hc_abr_fail", static_cast<int>(delta), static_cast<int>(fails));
+    }
 
     // 一致性自愈：重配置路径只调 reset() 不经 init() 时，tier 被清零而
     // active_bitrate 保持原值（真机复现：ABR 在 640 时发生重配置 → tier=0 且
@@ -469,7 +477,8 @@ void abr_evaluate(uint64_t now) {
         return;
     }
 
-    // 降档：水位预警（首选，发生在丢帧之前）或 1 秒失败计数触发。
+    // 降档：窗口水位持续超预警线（发生在丢帧之前）或窗口失败计数触发。
+    // 每个窗口最多降一档。
     if (abr_tier + 1 < kAbrTierCount && (water_hit || fail_hit)) {
         abr_quiet_us = 0;
         ++abr_tier;
