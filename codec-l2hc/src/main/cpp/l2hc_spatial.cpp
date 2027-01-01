@@ -45,18 +45,23 @@ constexpr float kCombMs[kCombCount] = {29.7f, 37.1f, 41.1f, 43.7f, 47.3f, 51.1f,
 constexpr float kAllpassMs[kAllpassCount] = {12.6f, 10.0f, 7.7f, 5.1f};
 constexpr float kSpreadMaxMs = 1.9f;   // spread=1 时 R 通道最大额外延迟
 constexpr float kInputGain = 0.015f;   // Freeverb 输入定标，防梳状过载
-constexpr float kWetScale = 0.015f;    // Freeverb 湿度定标
+// 湿声总定标：comb 稳态输出≈输入0.015/(1-反馈)，湿声需乘 1 量级才与 Freeverb
+// 原版同级（约比干声低 20~25dB）。v1.0.14 误用输入定标 0.015 当输出定标，
+// 湿声被压到约 -70dB，三个场景全部不可闻——本次修正的根因。
+constexpr float kWetScale = 1.2f;
 constexpr float kAllpassFeedback = 0.5f;
-constexpr float kFeedbackMax = 0.90f;  // 最长尾音上限（约 1.2s RT60）
+constexpr float kFeedbackMax = 0.90f;  // 最长尾音上限
 
 // room→comb 反馈（0.10+0.98*room，上限 kFeedbackMax），damp→反馈环路低通系数，
-// wet→湿度，spread∈[0,1]→立体声宽度。三个非零场景的 RT60 约 0.3/0.9/1.2s。
+// wet→湿度，spread∈[0,1]→立体声宽度。comb 平均延迟≈45ms，按 RT60=3d/log10(1/fb)
+// 精确标定三场景尾音：剧场≈0.7s（fb 0.639）、影院≈1.5s（fb 0.806）、音乐厅≈2.3s
+// （fb 0.874）；damp 依次变亮（0.62/0.45/0.25），湿度依次变大。
 struct ScenePreset { float room; float damp; float wet; float spread; };
 constexpr ScenePreset kPresets[4] = {
     {0.00f, 0.00f, 0.00f, 0.00f},   // 0 默认空间：直通
-    {0.55f, 0.62f, 0.35f, 0.25f},   // 1 有声剧场：小而近，短尾音
-    {0.78f, 0.42f, 0.42f, 0.60f},   // 2 电影院：大而散，中长尾音
-    {0.88f, 0.25f, 0.55f, 1.00f},   // 3 音乐厅：最长尾音，最宽声场
+    {0.55f, 0.62f, 0.35f, 0.25f},   // 1 有声剧场：小而近，短尾音，偏暗
+    {0.72f, 0.45f, 0.45f, 0.60f},   // 2 电影院：大而散，中尾音
+    {0.79f, 0.25f, 0.60f, 1.00f},   // 3 音乐厅：最长尾音，最亮最宽
 };
 
 struct Comb {
@@ -90,6 +95,8 @@ void scene_rebuild_locked(uint32_t rate, int scene) {
     const ScenePreset& p = kPresets[scene];
     g_eng.rate = rate;
     g_eng.built_scene = scene;
+    // 重建仅在切场景/采样率变化时发生一次，打点便于真机验证混响确实在跑。
+    port::info("l2hc_scene_engine", scene, static_cast<int>(rate));
     g_eng.feedback = 0.10f + 0.98f * p.room;
     if (g_eng.feedback > kFeedbackMax) g_eng.feedback = kFeedbackMax;
     g_eng.damp = p.damp;
