@@ -1,5 +1,105 @@
 # Changelog
 
+Fork note: this repository is a fork of
+[LostMyMind/CodecInjectorL2HC](https://github.com/LostMyMind/CodecInjectorL2HC), based on
+its 1.0.7 code (2026-12-18). Everything below is this fork's own work, done independently
+and verified on-device; it is neither authored nor reviewed by the upstream project, and
+all commits stay in this fork. See `docs/fork-modifications.md` for details (Chinese).
+
+## 1.0.16 (2027-01-01)
+
+- **Stronger scene contrast for the phone-side spatial scenes** (L2HC render path):
+  wet level ×1.67 (≈-18..-26 dB vs dry, Freeverb-default loudness), per-scene pre-delay
+  (theatre 4 ms / cinema 14 ms / hall 22 ms — the main room-size cue), and presets retuned
+  monotonically across four dimensions (RT60 ≈0.5/1.5/2.3 s, damping 0.70/0.50/0.22,
+  stereo spread 0.3/1.2/1.9 ms).
+- New wet RMS telemetry `l2hc_scene_rms` (dry/wet RMS every 256 frames) so the actual
+  wet/dry dB ratio can be read from the log instead of guessed by ear.
+- The scene reverb lives in the encode path, so the scene differences hold on every
+  bitrate tier: adaptive, 320, 640 and 960 kbps alike.
+
+## 1.0.15 (2027-01-01)
+
+- **Fixed: the scene reverb was inaudible.** The Freeverb *input* scaling (0.015) was
+  mistakenly applied to the wet *output* as well, putting the reverb ≈70 dB down, so all
+  three scenes sounded identical. Wet scale is now 1.2, and presets are recalibrated
+  against the exact RT60 formula (3·d/log10(1/fb)).
+
+## 1.0.14 (2027-01-01)
+
+- **Scene presets are now audible on L2HC.** A Freeverb-style stereo reverb engine
+  (`l2hc_spatial.cpp`: 8 combs + 4 allpasses per channel, independent L/R state, denormal
+  guards) is inserted after the phone-side Dolby stage and before L2HC encoding:
+  theatre (short, dark, narrow), cinema (mid), concert hall (long, bright, widest).
+  Scene 0 stays a zero-cost passthrough.
+
+## 1.0.13 (2027-01-01)
+
+- **Adaptive bitrate v2.** The adaptive tier now always *starts at 960 kbps* (the old
+  logic followed the earbuds' declared 320 and wasted the codec), and only steps down
+  (960 → 640 → 320) on send-queue congestion or write failures; the queue drains quietly
+  for 5 s and steps back up. Minimum dwell of 3 s per tier, no long cooldowns, no audible
+  gaps. Verified by a 5-minute on-device capture: ≈95% duty at 960, zero dropped frames.
+
+## 1.0.12 (2027-01-01)
+
+- **Transient congestion relief for the fixed bitrate tiers.** Fixed tiers still never
+  step down permanently, but when the send queue backs up (≥20 frames) the encoder
+  temporarily drops to 320 kbps to drain the backlog, then returns to the selected tier
+  after 2.5 s of quiet, with a 15 s cooldown. Brings 640 stability in line with 320.
+- New launcher icon.
+
+## 1.0.11 (2026-12-22)
+
+- **Fixed the 960 kbps right-ear static.** When the stack fragments an oversized media
+  packet it does not prepend the L2HC continuation header to the second fragment, so the
+  frame tail (right channel / high-frequency residual) was misaligned. `Packetizer::emit()`
+  now pre-formats each fragment with its correct header while still enqueuing a single
+  BT_HDR per frame. Pacing due-rounding was also smoothed (nearest-rounding, immediate
+  2-frame catch-up on 19 ms tick gaps). New `l2hc_frame_frags` telemetry and a
+  "frame shape · N fragments" row in the app.
+
+## 1.0.10 (2026-12-21)
+
+- **MIUI reconfig gate is now located by instruction scanning.** The call site of the
+  `is_aidl_enabled()` gate (whose bypass fixes "silent after codec switch") drifted with
+  a ROM update (hard-coded 0x6ada30 → actual 0x6adc4c). The hook now walks all executable
+  segments via `dl_iterate_phdr`, finds every BL → `is_aidl_enabled` call site, and picks
+  the gate by the instruction shape after the call (tbz/adrp/ldrb pattern), with the
+  static addresses as a fallback — future ROM updates no longer break the self-heal.
+
+## 1.0.9 (2026-12-21)
+
+- **Fixed: switching to AAC was impossible while L2HC was active.** AAC needs a codec
+  preference priority above 1200000 (L2HC's slot priority) to win the selection; L2HC
+  selectability is temporarily disabled during the switch.
+
+## 1.0.8 (2026-12-21)
+
+- **L2HC 96 kHz / 960 kbps hardening** (carried from the pre-release commits):
+  one encoded frame → one AVDTP media packet (stack handles RTP-compatible fragmentation
+  above the peer MTU); transient enqueue failures skip the frame instead of permanently
+  muting the stream; RTP timestamps only advance on fully written frames.
+- **Driver-level flow control:** watermark guard on the stack send queue (≥24 frames →
+  drop the current frame, RTP clock keeps advancing, the earbuds' concealment hides it);
+  keep up to 2 catch-up frames per tick (this ROM's audio tick is ≈92 Hz, so catch-up is
+  required to hold 100 fps); removed the soft limiter that starved production to ~92 fps.
+- **Bitrate no longer locks to 320:** the vendor GetParam readback returns the codec's
+  internal quantized values (960 reads back 720/640), so it is diagnostic-only now and
+  shown as "codec internal bitrate"; the app's one-per-second poll no longer overwrites
+  the user's fresh selection.
+- **Codec switch auto-recovery:** switching L2HC ↔ AAC is verified after 1.5 s with real
+  AVDT write success times (`port::write_ok_count()` / `ms_since_last_write()`, not the
+  misleading `isA2dpPlaying`); on failure the module physically reconnects and re-applies
+  the preference — no manual "reconnect audio" needed.
+- **Standalone control app "Simple FreeClip2 L2HC":** bitrate (adaptive/320/640/960),
+  sample rate, bit depth, codec, spatial mode and scene selection in one page; live
+  streaming status (ms since last frame), frame shape (compressed size × fragments).
+  Settings persist in the bluetooth process and survive reboots without opening the app.
+- Huawei earbud spatial audio on AAC (firmware-side rendering + earbud IMU head tracking)
+  with byte-verified SPP frames and regression tests; `0x0B` frame dropped as it is the
+  incoming-call head-gesture control, unrelated to spatial audio.
+
 ## 1.0.7 (2026-12-15)
 
 - **Head tracking recenters adaptively** (Galaxy Buds and AirPods), after Apple's "bleed to zero"

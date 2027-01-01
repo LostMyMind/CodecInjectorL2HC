@@ -2,6 +2,14 @@
 
 [中文](README_CN.md) | [English](README.md)
 
+> **Fork notice:** this repository is a fork of
+> [LostMyMind/CodecInjectorL2HC](https://github.com/LostMyMind/CodecInjectorL2HC), based on its
+> 1.0.7-era code (2026-12-18). All subsequent work here — L2HC high-bitrate stability, codec-switch
+> self-healing, adaptive bitrate, phone-side spatial audio with scene reverb, and the standalone
+> control app — is this fork's own independent work and on-device verification. It is neither
+> authored nor reviewed by the upstream project, and all commits stay in this fork. See
+> `docs/fork-modifications.md` and `CHANGELOG.md`.
+
 An LSPosed module for Xiaomi phones running HyperOS 4 that injects vendor Bluetooth codecs into the
 system Bluetooth stack as software encoders, with spatial audio rendered by the phone's own Dolby
 Spatializer and head tracking driven by the earbuds:
