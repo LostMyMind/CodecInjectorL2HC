@@ -830,6 +830,11 @@ public final class MainActivity extends Activity {
      * 蓝牙进程比较当前状态后对已一致项直接跳过，不会重复触发重协商。
      */
     private void pushSavedState() {
+        // 码率选择也一并回推：耳机重连/蓝牙进程重启后，模块侧可能恢复了别的档位
+        // （或 ABR 停在中间档），App 是用户选择的权威来源，回到前台即对齐。
+        // 自适应存 0，applyKbps(0) 会让自适应从 960 重新起步。
+        sendToBluetooth(new Intent(ACTION_KBPS_SET)
+                .putExtra(EXTRA_KBPS, selectedKbps));
         sendToBluetooth(new Intent(ACTION_SPATIAL_SET)
                 .putExtra(EXTRA_SPATIAL, selectedSpatial)
                 .putExtra(EXTRA_SCENE, selectedScene));
@@ -905,14 +910,18 @@ public final class MainActivity extends Activity {
                     currentRateHz = intent.getIntExtra(EXTRA_CURRENT_RATE_HZ, 0);
                     currentBits = intent.getIntExtra(EXTRA_CURRENT_BITS, 0);
                     stateReceived = true;
-                    // 只在用户尚未主动选档时，用蓝牙进程的 mode 初始化回显。
+                    // 只在用户尚未主动选档时，用蓝牙进程的状态初始化回显。
+                    // mode 0 = 自适应：回显为自适应（0），不能取显示表第 0 项的
+                    // kbps——那是「声明最高档」（FreeClip 2 = 320），会把自适应
+                    // 错误显示成 320。且回显只更新界面，不写偏好：把蓝牙进程的
+                    // 瞬时状态固化成「用户选择」会在下次启动时污染状态。
                     if (!userPickedBitrate) {
                         int target = intent.getIntExtra(EXTRA_TARGET_KBPS, 0);
                         int mode = intent.getIntExtra(EXTRA_MODE, 0);
-                        int kbps = target > 0 ? target : kbpsAt(ladder, mode);
-                        if (kbps > 0 && kbps != selectedKbps) {
+                        int kbps = target > 0 ? target : (mode == 0 ? 0 : kbpsAt(ladder, mode));
+                        if (kbps != selectedKbps) {
                             selectedKbps = kbps;
-                            prefs.edit().putInt(PREF_KBPS, kbps).apply();
+                            render();
                         }
                     }
                     render();

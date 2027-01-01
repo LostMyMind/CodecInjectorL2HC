@@ -457,6 +457,18 @@ void abr_evaluate(uint64_t now) {
     const bool fail_hit = delta >= kAbrDownFails;
     const bool water_hit = tx_queue_len >= kAbrDownLen;
 
+    // 一致性自愈：重配置路径只调 reset() 不经 init() 时，tier 被清零而
+    // active_bitrate 保持原值（真机复现：ABR 在 640 时发生重配置 → tier=0 且
+    // active=640，ABR 以为已在最高档，永不回升，卡死在中间档）。mode==0 期间
+    // 两者必须一致，不一致立即重新应用当前档位。
+    const uint32_t active_now = __atomic_load_n(&active_bitrate, __ATOMIC_RELAXED);
+    if (active_now != kAbrTiers[abr_tier]) {
+        info("l2hc_abr_sync", static_cast<int>(active_now),
+             static_cast<int>(kAbrTiers[abr_tier]));
+        apply_bitrate(kAbrTiers[abr_tier]);
+        return;
+    }
+
     // 降档：水位预警（首选，发生在丢帧之前）或 1 秒失败计数触发。
     if (abr_tier + 1 < kAbrTierCount && (water_hit || fail_hit)) {
         abr_quiet_us = 0;

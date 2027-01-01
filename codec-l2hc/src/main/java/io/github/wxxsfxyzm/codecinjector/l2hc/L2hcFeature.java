@@ -599,7 +599,12 @@ public final class L2hcFeature implements CodecFeature {
     private static void setQualityMode(Context context, int mode, SharedPreferences prefs) {
         qualityMode = clampMode(mode);
         L2hcNative.nativeSetQualityMode(qualityMode);
-        if (prefs != null) prefs.edit().putInt(PREF_QUALITY, qualityMode).apply();
+        if (prefs != null) {
+            prefs.edit().putInt(PREF_QUALITY, qualityMode).apply();
+            // 自适应时同步清掉显式目标码率，避免下次蓝牙进程启动时 restore()
+            // 把陈旧的固定档值重新覆盖回来（自适应与显式目标互斥）。
+            if (qualityMode == 0) prefs.edit().putInt(PREF_TARGET_KBPS, 0).apply();
+        }
         log("stage=l2hc_quality applied=" + qualityMode + " persisted=" + (prefs != null));
         broadcastState(context);
     }
@@ -1293,7 +1298,11 @@ public final class L2hcFeature implements CodecFeature {
         log("stage=l2hc_aidl_probe" + aidlDiag());
         // 独立 App 的显式目标码率优先于档位表：必须在 setQualityMode 之后再设，
         // 因为 set_quality_mode() 会清掉目标码率（切回按表驱动）。
+        // 自适应（qualityMode==0）时忽略陈旧的显式目标：开发者选项路径
+        // setQualityMode 只写 PREF_QUALITY 不清 PREF_TARGET_KBPS，旧的固定档值
+        // 会在蓝牙进程重启后把自适应覆盖回固定档（真机复现：恢复后恒 320）。
         int savedTarget = restored.getInt(PREF_TARGET_KBPS, 0);
+        if (qualityMode == 0) savedTarget = 0;
         if (savedTarget > 0) {
             L2hcNative.nativeSetTargetKbps(savedTarget);
             log("stage=l2hc_target_kbps restored=" + savedTarget);
