@@ -8,6 +8,7 @@
 #include <mutex>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 #include <vector>
 
 #include "l2c_echo_hook.h"
@@ -107,10 +108,14 @@ struct SceneEngine {
 };
 SceneEngine g_eng;
 std::mutex g_scene_mutex;   // 重配在编码线程 process_scene 内完成；set_scene 只写原子
-// 湿声遥测累加器（仅编码线程访问，无锁）。
-uint32_t g_scene_calls = 0;
+// 湿声遥测累加器（仅编码线程访问，无锁）。按墙钟节流：打点间隔下限
+// kSceneRmsPeriodUs，避免高频 logd 写入扰乱编码线程的 pacing 节奏
+// （v1.0.16 初版按采样数计窗，96 kHz 下约 370 条/秒，直接冲垮日志缓冲）。
+constexpr uint64_t kSceneRmsPeriodUs = 10ULL * 1000 * 1000;  // 10 秒
+uint64_t g_scene_rms_samples = 0;
 double g_dry_sq = 0.0;
 double g_wet_sq = 0.0;
+uint64_t g_scene_rms_last_us = 0;
 
 // 分配/重置延迟线并应用当前场景参数。缓冲按最大延迟分配，切场景无需重配。
 void scene_rebuild_locked(uint32_t rate, int scene) {
@@ -350,21 +355,29 @@ void process_scene(int32_t* pcm, uint32_t frames, uint32_t sample_rate) {
         ch[1] = static_cast<int32_t>((dry_r + mix_r) * kQInv);
         ch[0] = ch[0] < -8388608 ? -8388608 : (ch[0] > 8388607 ? 8388607 : ch[0]);
         ch[1] = ch[1] < -8388608 ? -8388608 : (ch[1] > 8388607 ? 8388607 : ch[1]);
-        // 湿声遥测：累计干/湿平方和，每 256 帧打一条（a=干声 RMS‰ b=湿声 RMS‰）。
+        // 湿声遥测：只做平方累加（无分支、无 IO）；打点在采样循环外按墙钟节流。
         g_dry_sq += dry_l * dry_l + dry_r * dry_r;
         g_wet_sq += mix_l * mix_l + mix_r * mix_r;
-        if (++g_scene_calls >= 256) {
-            const double n = static_cast<double>(g_scene_calls) * 2.0;
-            const float dry_rms = static_cast<float>(sqrt(g_dry_sq / n));
-            const float wet_rms = static_cast<float>(sqrt(g_wet_sq / n));
-            port::info("l2hc_scene_rms",
-                       dry_rms >= 1e-6f ? static_cast<int>(dry_rms * 1000.0f) : 0,
-                       wet_rms >= 1e-6f ? static_cast<int>(wet_rms * 1000.0f) : 0);
-            g_scene_calls = 0;
-            g_dry_sq = 0.0;
-            g_wet_sq = 0.0;
-        }
+        ++g_scene_rms_samples;
     }
+    // 每 kSceneRmsPeriodUs 打一条（a=干声 RMS‰ b=湿声 RMS‰），20·log10(b/a) 即湿/干 dB。
+    timespec ts{};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    const uint64_t now_us =
+            static_cast<uint64_t>(ts.tv_sec) * 1000000ULL +
+            static_cast<uint64_t>(ts.tv_nsec) / 1000ULL;
+    if (g_scene_rms_last_us != 0 && now_us - g_scene_rms_last_us < kSceneRmsPeriodUs) return;
+    if (g_scene_rms_samples == 0) return;
+    const double n = static_cast<double>(g_scene_rms_samples) * 2.0;
+    const float dry_rms = static_cast<float>(sqrt(g_dry_sq / n));
+    const float wet_rms = static_cast<float>(sqrt(g_wet_sq / n));
+    port::info("l2hc_scene_rms",
+               dry_rms >= 1e-6f ? static_cast<int>(dry_rms * 1000.0f) : 0,
+               wet_rms >= 1e-6f ? static_cast<int>(wet_rms * 1000.0f) : 0);
+    g_scene_rms_samples = 0;
+    g_dry_sq = 0.0;
+    g_wet_sq = 0.0;
+    g_scene_rms_last_us = now_us;
     // 抑制静音期 denormal 冻结。
     for (int c = 0; c < kCombCount; ++c) {
         if (fabsf(g_eng.comb_l[c].store) < 1e-15f) g_eng.comb_l[c].store = 0.0f;

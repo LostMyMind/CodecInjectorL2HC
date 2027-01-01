@@ -296,6 +296,7 @@ uint32_t target_kbps = 0;   // 原子
 uint32_t abr_tier;                 // 当前所在档（0=960, 1=640, 2=320）
 uint64_t abr_quiet_us;             // 队列最近一次进入安静水位的时刻
 uint64_t abr_last_move_us;         // 上次降/升档时刻（最短停留用）
+uint64_t abr_state_log_us;         // l2hc_abr_state 周期遥测节流
 // 自适应码率状态（仅档位 0）。active_bitrate 是编码器实际运行的速率，
 // 也是 current_bitrate_bps() 上报的值。
 uint32_t active_bitrate = kFallbackBitrate;  // 原子
@@ -341,6 +342,7 @@ void reset() {
     faulted = false;
     abr_last_eval = 0;
     abr_last_fail = 0;
+    abr_state_log_us = 0;
     abr_tier = 0;
     abr_quiet_us = 0;
     abr_last_move_us = 0;
@@ -438,6 +440,19 @@ void abr_evaluate(uint64_t now) {
         delta = fails >= abr_last_fail ? fails - abr_last_fail : 0;
         abr_last_eval = now;
         abr_last_fail = fails;
+        // 周期状态遥测（10 秒一条，仅评估窗口内打）：
+        //   l2hc_abr_state a=当前码率, b=档位*1000+队列长度（档位 0=960/1=640/2=320）
+        //   l2hc_abr_fail  a=本窗口拥塞事件增量, b=累计拥塞事件
+        // 升档卡死时结合 l2hc_queue_peak / l2hc_transport 可直接区分卡因：
+        // 水位（queue 高）、拥塞失败（delta 高）还是安静计时未满。
+        if (abr_state_log_us == 0 || now - abr_state_log_us >= 10ULL * 1000 * 1000) {
+            abr_state_log_us = now;
+            info("l2hc_abr_state", static_cast<int>(__atomic_load_n(&active_bitrate,
+                                                                    __ATOMIC_RELAXED)),
+                 static_cast<int>(abr_tier * 1000u +
+                                  (tx_queue_len > 999u ? 999u : tx_queue_len)));
+            info("l2hc_abr_fail", static_cast<int>(delta), static_cast<int>(fails));
+        }
     }
     const bool fail_hit = delta >= kAbrDownFails;
     const bool water_hit = tx_queue_len >= kAbrDownLen;
