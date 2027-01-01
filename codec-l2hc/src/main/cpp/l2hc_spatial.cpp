@@ -44,24 +44,27 @@ constexpr int kAllpassCount = 4;
 constexpr float kCombMs[kCombCount] = {29.7f, 37.1f, 41.1f, 43.7f, 47.3f, 51.1f, 53.3f, 59.7f};
 constexpr float kAllpassMs[kAllpassCount] = {12.6f, 10.0f, 7.7f, 5.1f};
 constexpr float kSpreadMaxMs = 1.9f;   // spread=1 时 R 通道最大额外延迟
+constexpr float kPreMaxMs = 22.0f;     // 预延迟上限（音乐厅）
 constexpr float kInputGain = 0.015f;   // Freeverb 输入定标，防梳状过载
 // 湿声总定标：comb 稳态输出≈输入0.015/(1-反馈)，湿声需乘 1 量级才与 Freeverb
-// 原版同级（约比干声低 20~25dB）。v1.0.14 误用输入定标 0.015 当输出定标，
-// 湿声被压到约 -70dB，三个场景全部不可闻——本次修正的根因。
-constexpr float kWetScale = 1.2f;
+// 原版同级。v1.0.14 误用输入定标当输出定标（湿声 -70dB）；v1.0.15 用 1.2 仍偏轻
+// （湿声实测约 -24~-33dB，连续音乐下被掩蔽）。v1.0.16 提到 2.0：湿声约 -18~-26dB，
+// 音乐厅尾音清晰可闻且不淹没干声。
+constexpr float kWetScale = 2.0f;
 constexpr float kAllpassFeedback = 0.5f;
 constexpr float kFeedbackMax = 0.90f;  // 最长尾音上限
 
 // room→comb 反馈（0.10+0.98*room，上限 kFeedbackMax），damp→反馈环路低通系数，
-// wet→湿度，spread∈[0,1]→立体声宽度。comb 平均延迟≈45ms，按 RT60=3d/log10(1/fb)
-// 精确标定三场景尾音：剧场≈0.7s（fb 0.639）、影院≈1.5s（fb 0.806）、音乐厅≈2.3s
-// （fb 0.874）；damp 依次变亮（0.62/0.45/0.25），湿度依次变大。
-struct ScenePreset { float room; float damp; float wet; float spread; };
+// wet→湿度，spread∈[0,1]→立体声宽度，pre→预延迟 ms（早反射前的空白，感知房间
+// 尺寸的关键维度）。comb 平均延迟≈45ms，RT60=3d/log10(1/fb)：
+// 剧场≈0.5s（fb 0.54，偏暗、窄、干）、影院≈1.5s（fb 0.81）、音乐厅≈2.3s（fb 0.87，
+// 最亮最宽最湿）。四维度（尾长/明暗/宽度/预延迟）全部单调递增，确保逐级可辨。
+struct ScenePreset { float room; float damp; float wet; float spread; float pre; };
 constexpr ScenePreset kPresets[4] = {
-    {0.00f, 0.00f, 0.00f, 0.00f},   // 0 默认空间：直通
-    {0.55f, 0.62f, 0.35f, 0.25f},   // 1 有声剧场：小而近，短尾音，偏暗
-    {0.72f, 0.45f, 0.45f, 0.60f},   // 2 电影院：大而散，中尾音
-    {0.79f, 0.25f, 0.60f, 1.00f},   // 3 音乐厅：最长尾音，最亮最宽
+    {0.00f, 0.00f, 0.00f, 0.00f, 0.0f},   // 0 默认空间：直通
+    {0.45f, 0.70f, 0.30f, 0.15f, 4.0f},   // 1 有声剧场：小而近，短暗尾音
+    {0.72f, 0.50f, 0.48f, 0.65f, 14.0f},  // 2 电影院：大而散，中长尾音
+    {0.79f, 0.22f, 0.65f, 1.00f, 22.0f},  // 3 音乐厅：最长尾音，最亮最宽
 };
 
 struct Comb {
@@ -75,6 +78,19 @@ struct Allpass {
     size_t idx = 0;
     size_t delay = 1;
 };
+// 预延迟：干声进混响网络前的短延迟（早反射空白），感知「房间尺寸」的关键维度。
+struct PreDelay {
+    std::vector<float> buf;
+    size_t idx = 0;
+    size_t delay = 0;   // 0 = 直通
+};
+float pre_delay_rw(PreDelay& p, float in) {
+    if (p.delay == 0 || p.buf.empty()) return in;
+    const float y = p.buf[p.idx];
+    p.buf[p.idx] = in;
+    if (++p.idx >= p.delay) p.idx = 0;
+    return y;
+}
 struct SceneEngine {
     uint32_t rate = 0;
     int built_scene = -1;
@@ -86,9 +102,15 @@ struct SceneEngine {
     Comb comb_r[kCombCount];
     Allpass ap_l[kAllpassCount];
     Allpass ap_r[kAllpassCount];
+    PreDelay pre_l;
+    PreDelay pre_r;
 };
 SceneEngine g_eng;
 std::mutex g_scene_mutex;   // 重配在编码线程 process_scene 内完成；set_scene 只写原子
+// 湿声遥测累加器（仅编码线程访问，无锁）。
+uint32_t g_scene_calls = 0;
+double g_dry_sq = 0.0;
+double g_wet_sq = 0.0;
 
 // 分配/重置延迟线并应用当前场景参数。缓冲按最大延迟分配，切场景无需重配。
 void scene_rebuild_locked(uint32_t rate, int scene) {
@@ -130,6 +152,13 @@ void scene_rebuild_locked(uint32_t rate, int scene) {
         g_eng.ap_r[a].idx = 0;
         g_eng.ap_r[a].delay = dr;
     }
+    const size_t pre_max = static_cast<size_t>(kPreMaxMs * 0.001f * rate) + 4;
+    g_eng.pre_l.buf.assign(pre_max, 0.0f);
+    g_eng.pre_l.idx = 0;
+    g_eng.pre_l.delay = static_cast<size_t>(p.pre * 0.001f * rate);
+    g_eng.pre_r.buf.assign(pre_max, 0.0f);
+    g_eng.pre_r.idx = 0;
+    g_eng.pre_r.delay = g_eng.pre_l.delay;
 }
 
 float scene_comb(Comb& c, float in, size_t delay) {
@@ -302,8 +331,9 @@ void process_scene(int32_t* pcm, uint32_t frames, uint32_t sample_rate) {
         int32_t* ch = pcm + f * 2;
         const float dry_l = ch[0] * kQ;
         const float dry_r = ch[1] * kQ;
-        const float in_l = dry_l * kInputGain;
-        const float in_r = dry_r * kInputGain;
+        // 预延迟后再进 comb 网络：湿声整体滞后，留出早反射空白。
+        const float in_l = pre_delay_rw(g_eng.pre_l, dry_l * kInputGain);
+        const float in_r = pre_delay_rw(g_eng.pre_r, dry_r * kInputGain);
         float wet_l = 0.0f;
         float wet_r = 0.0f;
         for (int c = 0; c < kCombCount; ++c) {
@@ -314,10 +344,26 @@ void process_scene(int32_t* pcm, uint32_t frames, uint32_t sample_rate) {
             wet_l = scene_allpass(g_eng.ap_l[a], wet_l, g_eng.ap_l[a].delay);
             wet_r = scene_allpass(g_eng.ap_r[a], wet_r, g_eng.ap_r[a].delay);
         }
-        ch[0] = static_cast<int32_t>((dry_l + wet_l * g_eng.wet) * kQInv);
-        ch[1] = static_cast<int32_t>((dry_r + wet_r * g_eng.wet) * kQInv);
+        const float mix_l = wet_l * g_eng.wet;
+        const float mix_r = wet_r * g_eng.wet;
+        ch[0] = static_cast<int32_t>((dry_l + mix_l) * kQInv);
+        ch[1] = static_cast<int32_t>((dry_r + mix_r) * kQInv);
         ch[0] = ch[0] < -8388608 ? -8388608 : (ch[0] > 8388607 ? 8388607 : ch[0]);
         ch[1] = ch[1] < -8388608 ? -8388608 : (ch[1] > 8388607 ? 8388607 : ch[1]);
+        // 湿声遥测：累计干/湿平方和，每 256 帧打一条（a=干声 RMS‰ b=湿声 RMS‰）。
+        g_dry_sq += dry_l * dry_l + dry_r * dry_r;
+        g_wet_sq += mix_l * mix_l + mix_r * mix_r;
+        if (++g_scene_calls >= 256) {
+            const double n = static_cast<double>(g_scene_calls) * 2.0;
+            const float dry_rms = static_cast<float>(sqrt(g_dry_sq / n));
+            const float wet_rms = static_cast<float>(sqrt(g_wet_sq / n));
+            port::info("l2hc_scene_rms",
+                       dry_rms >= 1e-6f ? static_cast<int>(dry_rms * 1000.0f) : 0,
+                       wet_rms >= 1e-6f ? static_cast<int>(wet_rms * 1000.0f) : 0);
+            g_scene_calls = 0;
+            g_dry_sq = 0.0;
+            g_wet_sq = 0.0;
+        }
     }
     // 抑制静音期 denormal 冻结。
     for (int c = 0; c < kCombCount; ++c) {
