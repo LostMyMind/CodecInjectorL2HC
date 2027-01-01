@@ -51,13 +51,28 @@ uint32_t g_ladder_size = 0;
 // 说明音频已恢复，不必再走物理断连重连（后者中断 2-3 秒更慢）。
 uint64_t g_last_emit_us = 0;
 
-// 自适应（档位 0）调参。源每 slot 写 10 ms 帧；一次 AVDT_WriteReq 失败
-// 意味着 ACL 写路径拥塞。持续失败就快速降档，长时间无失败才升一档。
+// 自适应（档位 0）调参。2027-01-01 v2 重写：
+// 目标「尽量锁 960、不得不降就降 640（再降到 320）、全程无断音」。
 //
-constexpr uint32_t kAbrEvalMs = 1000;      // 每秒评估一次失败差值
-constexpr uint32_t kAbrDownFails = 3;      // 窗口内 >=3 次失败 => 降档
-constexpr uint32_t kAbrUpTicks = 30;       // 30 秒零失败才允许升档
-constexpr uint64_t kAbrCooldownUs = 60ULL * 1000 * 1000;  // 降档后 60 秒冷却
+// 旧实现的问题：起点只取耳机声明掩码的最高档（FreeClip 2 只声明 320），
+// 永远跑不到 960；降档靠 enqueue 失败计数（丢包已发生才反应）；
+// 升档要 30 秒零失败 + 60 秒冷却，音质损失时间远大于必要。
+//
+// v2 用「发送队列水位」做预警（护栏丢帧发生在队列 24 帧，20 帧时动作，
+// 理想情况一次帧都不丢），降/升都在帧边界 live 改 vendor 码率
+// （apply_bitrate 只变压缩帧长，PCM 块与 RTP 节奏不变，耳机无感）：
+//   - 降档：队列水位 >= 20 帧（逼近硬上限 24），或 1 秒窗口内拥塞事件 >= 3；
+//     每次 960 → 640 → 320 逐级。
+//   - 升档：队列 <= 6 且持续 5 秒（且期间无新拥塞事件）→ 升一级；
+//     每级最短停留 3 秒，防抖。没有旧版的长冷却，尽快回到 960。
+constexpr uint32_t kAbrTierCount = 3;
+constexpr uint32_t kAbrTiers[kAbrTierCount] = {960, 640, 320};
+constexpr uint32_t kAbrEvalMs = 1000;      // 拥塞失败差值的评估窗口
+constexpr uint32_t kAbrDownFails = 3;      // 窗口内 >=3 次拥塞事件 => 降档
+constexpr uint32_t kAbrDownLen = 20;       // 队列水位预警线（硬上限 24 前）
+constexpr uint32_t kAbrUpQuietLen = 6;     // 升档要求的队列安静水位
+constexpr uint64_t kAbrUpQuietUs = 5ULL * 1000 * 1000;   // 安静持续时长
+constexpr uint64_t kAbrMinHoldUs = 3ULL * 1000 * 1000;   // 每档最短停留
 
 // 固定高档位（>=528 kbps）的 ACL 拥塞护栏。
 // 2026-12-19 真机回退：该护栏会让用户明确选的 960 在 ACL 抖动时自动掉到 320，
@@ -273,14 +288,16 @@ uint32_t quality_mode = 0;  // 原子：由控制线程写
 // 这是独立于显示表的权威值：显示表只在 init() 构建，若按「kbps -> mode 索引」
 // 间接控制，表为空/未刷新时 mode 会被算成 0，直接退回自适应(320)。
 uint32_t target_kbps = 0;   // 原子
+// 自适应 v2 状态（档位 0）：kAbrTiers 的当前索引与安静/动作时间戳。
+uint32_t abr_tier;                 // 当前所在档（0=960, 1=640, 2=320）
+uint64_t abr_quiet_us;             // 队列最近一次进入安静水位的时刻
+uint64_t abr_last_move_us;         // 上次降/升档时刻（最短停留用）
 // 自适应码率状态（仅档位 0）。active_bitrate 是编码器实际运行的速率，
 // 也是 current_bitrate_bps() 上报的值。
 uint32_t active_bitrate = kFallbackBitrate;  // 原子
-uint32_t ladder_index = 0;                   // g_ladder 的索引
-uint32_t abr_last_fail;                 // 上次评估时的 enqueue_fail() 快照
+uint32_t ladder_index = 0;                   // g_ladder 的索引（旧版遗留，仅 init 归零）
+uint32_t abr_last_fail;                 // 上次评估时的拥塞事件快照
 uint64_t abr_last_eval;                 // 上次评估的单调时间
-uint32_t abr_clean_ticks;               // 连续无写失败的 1 秒窗口数
-uint64_t abr_last_down;                 // 上次降档的时间
 // 高档位护栏状态（单变量，仅 quality_mode != 0 时使用）。
 uint32_t guard_last_fail;
 uint64_t guard_last_eval;
@@ -320,8 +337,9 @@ void reset() {
     faulted = false;
     abr_last_eval = 0;
     abr_last_fail = 0;
-    abr_clean_ticks = 0;
-    abr_last_down = 0;
+    abr_tier = 0;
+    abr_quiet_us = 0;
+    abr_last_move_us = 0;
     guard_last_eval = 0;
     guard_last_fail = 0;
     guard_tripped = false;
@@ -397,37 +415,56 @@ void congestion_relief_tick(uint64_t now) {
     apply_bitrate(kReliefBitrate);
 }
 
-// 自适应模式（0）：ACL 写路径拥塞时沿阶梯降档，长时间干净才升一档。
-// 固定档位不受影响。
+// 自适应 v2（档位 0）：尽量锁 960；队列水位逼近硬上限或拥塞失败增多时
+// 按 960→640→320 逐级避让；队列安静 5 秒后逐级回升。每次调整都在帧边界
+// live 改 vendor 码率（apply_bitrate 只变压缩帧长，耳机端无感），
+// 理想情况一帧都不丢（护栏丢帧线 24 在水位预警线 20 之后）。
 void abr_evaluate(uint64_t now) {
     const uint32_t mode = __atomic_load_n(&quality_mode, __ATOMIC_RELAXED);
     if (mode != 0) return;
+    // 拥塞失败差值：1 秒窗口（护栏丢帧 + enqueue 失败都算）。
+    uint32_t delta = 0;
     if (abr_last_eval == 0) {
         abr_last_eval = now;
         abr_last_fail = congestion_events();
         return;
     }
-    if (now - abr_last_eval < kAbrEvalMs * 1000) return;
-    const uint32_t fails = congestion_events();
-    const uint32_t delta = fails >= abr_last_fail ? fails - abr_last_fail : 0;
-    abr_last_eval = now;
-    abr_last_fail = fails;
-    if (delta >= kAbrDownFails) {
-        abr_clean_ticks = 0;
-        if (ladder_index + 1 < g_ladder_size) {
-            ++ladder_index;
-            abr_last_down = now;
-            apply_bitrate(g_ladder[ladder_index]);
+    if (now - abr_last_eval >= kAbrEvalMs * 1000) {
+        const uint32_t fails = congestion_events();
+        delta = fails >= abr_last_fail ? fails - abr_last_fail : 0;
+        abr_last_eval = now;
+        abr_last_fail = fails;
+    }
+    const bool fail_hit = delta >= kAbrDownFails;
+    const bool water_hit = tx_queue_len >= kAbrDownLen;
+
+    // 降档：水位预警（首选，发生在丢帧之前）或 1 秒失败计数触发。
+    if (abr_tier + 1 < kAbrTierCount && (water_hit || fail_hit)) {
+        abr_quiet_us = 0;
+        ++abr_tier;
+        abr_last_move_us = now;
+        info("l2hc_abr", static_cast<int>(kAbrTiers[abr_tier]),
+             static_cast<int>(tx_queue_len));
+        apply_bitrate(kAbrTiers[abr_tier]);
+        return;
+    }
+
+    // 升档：队列安静（<= kAbrUpQuietLen）持续 kAbrUpQuietUs 且本档最短停留已过。
+    if (abr_tier > 0) {
+        if (water_hit || fail_hit || tx_queue_len > kAbrUpQuietLen) {
+            abr_quiet_us = 0;  // 不安静：静默计时重新开始
+            return;
         }
-    } else if (delta == 0) {
-        if (++abr_clean_ticks >= kAbrUpTicks &&
-            (now - abr_last_down) >= kAbrCooldownUs && ladder_index > 0) {
-            --ladder_index;
-            abr_clean_ticks = 0;
-            apply_bitrate(g_ladder[ladder_index]);
+        if (abr_quiet_us == 0) abr_quiet_us = now;
+        if (now - abr_last_move_us >= kAbrMinHoldUs &&
+            now - abr_quiet_us >= kAbrUpQuietUs) {
+            --abr_tier;
+            abr_quiet_us = 0;
+            abr_last_move_us = now;
+            info("l2hc_abr", static_cast<int>(kAbrTiers[abr_tier]),
+                 static_cast<int>(tx_queue_len));
+            apply_bitrate(kAbrTiers[abr_tier]);
         }
-    } else {
-        abr_clean_ticks = 0;  // 少量失败：保持，既不升也不降
     }
 }
 
@@ -510,10 +547,14 @@ void init(const port::PeerParams* peer, void* codec, Read read, Enqueue write) {
     build_display();
     // 显式目标码率优先于档位表：App 选了 640 就永远是 640，
     // 不依赖显示表是否已构建、条目顺序如何。
+    const uint32_t mode_now = __atomic_load_n(&quality_mode, __ATOMIC_RELAXED);
     const uint32_t target = __atomic_load_n(&target_kbps, __ATOMIC_RELAXED);
+    // 自适应 v2（mode 0）固定从最高档 960 起步（abr_evaluate 按水位/拥塞避让）；
+    // 旧版「声明掩码最高档」在 FreeClip 2 上只有 320，跑不到高码率。
     const uint32_t bitrate = target
             ? target
-            : bitrate_for_mode(__atomic_load_n(&quality_mode, __ATOMIC_RELAXED));
+            : (mode_now == 0 ? kAbrTiers[0]
+                             : bitrate_for_mode(mode_now));
     if (!vendor_configure(sample_rate, static_cast<int>(kBits), static_cast<int>(kChannels),
                           static_cast<int>(frame_samples), static_cast<int>(bitrate))) {
         cleanup();
@@ -724,14 +765,17 @@ void set_quality_mode(uint32_t mode) {
     // 重置自适应状态并立即应用新的基准速率；下次会话 init() 也会重新应用。
     //
     ladder_index = 0;
-    abr_clean_ticks = 0;
-    abr_last_down = 0;
+    // 自适应 v2：回到 mode 0 等于给 960 一次新机会，状态全部复位。
+    abr_tier = 0;
+    abr_quiet_us = 0;
+    abr_last_move_us = 0;
     abr_last_eval = 0;
     // 用户主动换档 = 给高档位一次新的机会，清掉护栏的一次性降档标记。
     guard_tripped = false;
     guard_last_eval = 0;
     guard_last_fail = congestion_events();
-    if (vendor_ready()) apply_bitrate(bitrate_for_mode(safe));
+    if (vendor_ready())
+        apply_bitrate(safe == 0 ? kAbrTiers[0] : bitrate_for_mode(safe));
 }
 
 uint32_t target_bitrate_kbps() {
@@ -752,13 +796,16 @@ void set_target_kbps(uint32_t kbps) {
     }
     __atomic_store_n(&quality_mode, mode, __ATOMIC_RELAXED);
     ladder_index = 0;
-    abr_clean_ticks = 0;
-    abr_last_down = 0;
+    abr_tier = 0;
+    abr_quiet_us = 0;
+    abr_last_move_us = 0;
     abr_last_eval = 0;
     guard_tripped = false;
     guard_last_eval = 0;
     guard_last_fail = congestion_events();
-    if (vendor_ready()) apply_bitrate(target ? target : bitrate_for_mode(mode));
+    if (vendor_ready())
+        apply_bitrate(target ? target
+                             : (mode == 0 ? kAbrTiers[0] : bitrate_for_mode(mode)));
     info("l2hc_target_kbps", static_cast<int>(target), static_cast<int>(mode));
 }
 
