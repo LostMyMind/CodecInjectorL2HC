@@ -240,6 +240,8 @@ uint32_t bitrate_for_mode(uint32_t mode) {
 constexpr uint32_t kMaxPcmBytes = 960 * 2 * 3;
 alignas(8) uint8_t pcm[kMaxPcmBytes + 64];
 uint32_t pcm_fill;
+// 前向声明：定义在下方（send_frames 区），spatialize_pcm 需要取当前会话采样率。
+extern uint32_t sample_rate;
 // 手机端空间渲染工作缓冲：int32 Q8.23 立体声（与 SSC/AAC-ELD 的 Dolby 阶段输入格式一致）。
 constexpr uint32_t kMaxSpatialFrames = 960;
 alignas(8) int32_t spatial_pcm[kMaxSpatialFrames * 2];

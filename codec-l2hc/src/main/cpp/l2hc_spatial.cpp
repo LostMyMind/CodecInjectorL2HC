@@ -292,7 +292,7 @@ void process_scene(int32_t* pcm, uint32_t frames, uint32_t sample_rate) {
     constexpr float kQInv = 8388608.0f;
 
     for (uint32_t f = 0; f < frames; ++f) {
-        float* ch = pcm + f * 2;
+        int32_t* ch = pcm + f * 2;
         const float dry_l = ch[0] * kQ;
         const float dry_r = ch[1] * kQ;
         const float in_l = dry_l * kInputGain;
